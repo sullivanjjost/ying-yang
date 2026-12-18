@@ -5,12 +5,12 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Moon Garden · Koi</title>
   <link rel="stylesheet" href="style.css" />
-  <!-- Three.js from a CDN, no build step. To upgrade, change the version in both lines. -->
+  <!-- Three.js 0.170.0 is bundled in ./lib, so the wallpaper starts without internet. -->
   <script type="importmap">
     {
       "imports": {
-        "three": "https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js",
-        "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/"
+        "three": "./lib/three.module.min.js",
+        "three/addons/": "./lib/addons/"
       }
     }
   </script>
@@ -18,6 +18,8 @@
 <body>
   <div id="veil"></div>
   <pre id="error" hidden></pre>
+  <div id="grain"></div>
+  <div id="vignette"></div>
   <script src="main.js"></script>
 </body>
 </html>

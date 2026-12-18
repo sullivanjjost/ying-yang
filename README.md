@@ -19,7 +19,7 @@ Easiest, and it updates itself: in Lively click **+** and paste
 Or offline: drag `MoonGardenKoi.zip` onto the Lively window (no need to unzip it).
 
 Then turn on mouse input: **Settings → Wallpaper → Wallpaper Input → Mouse**.
-It needs internet to start (Three.js, the moon picture, the water texture and the bird come from a CDN).
+Everything it needs is in the folder (Three.js included), so it works offline.
 
 ## What you can do
 - **Move the mouse:** the camera drifts with you and the water stirs where you point.
@@ -47,4 +47,5 @@ To change one, edit the script and run it with Blender:
 - `style.css` – full-screen canvas, fade-in, error box
 - `main.js` – the whole scene, in labelled sections
 - `LivelyInfo.json`, `thumbnail.jpg` – Lively's listing info
-- `assets/` – models and the night sky (see `ASSET_SOURCES.md`)
+- `assets/` – models and textures (see `ASSET_SOURCES.md`)
+- `lib/` – Three.js 0.170.0 (MIT), bundled so nothing loads from the internet
