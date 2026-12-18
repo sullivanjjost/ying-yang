@@ -1,0 +1,39 @@
+html, body {
+  margin: 0;
+  height: 100%;
+  overflow: hidden;
+  background: #080b10;
+}
+
+canvas {
+  display: block;
+  width: 100vw;
+  height: 100vh;
+}
+
+/* Dark cover that fades away once the scene has loaded. */
+#veil {
+  position: fixed;
+  inset: 0;
+  background: #080b10;
+  pointer-events: none;
+  transition: opacity 2.5s ease;
+  z-index: 1;
+}
+
+#veil.gone {
+  opacity: 0;
+}
+
+/* Shown only if something goes wrong at startup. */
+#error {
+  position: fixed;
+  inset: 10vh 10vw auto;
+  z-index: 2;
+  padding: 20px;
+  border-radius: 8px;
+  background: #151a1e;
+  color: #e3c9a8;
+  font: 13px/1.5 Consolas, monospace;
+  white-space: pre-wrap;
+}
