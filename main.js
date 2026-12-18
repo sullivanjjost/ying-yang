@@ -574,7 +574,7 @@
         colors.set([v, v, v], k * 3);
       }
       g.setAttribute('color', new THREE.BufferAttribute(colors, 3));
-      slabs.push(g.toNonIndexed());
+      slabs.push(g);
     }
     const granite = canvasTexture(256, (g, size) => {
       const img = g.createImageData(size, size);
