@@ -2,43 +2,49 @@
 
 A live 3D wallpaper for Lively Wallpaper, built around the yin-yang symbol (the taijitu).
 
-- **The pond is the symbol.** Its floor is split by the S-curve into black slate (yin)
-  and pale stone (yang). It turns slowly, because yin and yang are always flowing into each other.
-- **The koi are the two dots**, the "seed of the opposite": the light koi swims in the
-  dark half, the dark koi in the light half, and both turn with the symbol.
-- **Behind it**, a misty moonlit valley: terraced hills, a winding river, mountains
-  fading into the haze, and a village of tiled-roof houses with two pagodas.
+- **The pond is the symbol.** Its floor is split by the S-curve into black (yin) and white
+  (yang), and it turns, because yin and yang are always flowing into each other.
+- **The koi are the two dots**, the "seed of the opposite": a white porcelain koi swims in
+  the black half and a black one in the white half, chasing each other's tail round the circle.
+- **Black, white and grey**, like an ink painting. Only the cherry tree keeps its colour.
+  The moon is black with a white glow, and the birds are white: each the opposite of what
+  you expect.
+- **Behind it**, a misty valley: terraced hills with pines, and a village of tiled-roof
+  houses and two pagodas, joined by stone paths.
 
 ## Install in Lively
-1. Drag `MoonGardenKoi.zip` onto the Lively window (no need to unzip it).
-2. Click the new wallpaper in the library to set it.
-3. Turn on mouse input: **Settings → Wallpaper → Wallpaper Input → Mouse**.
-4. The first start needs internet (Three.js, the moon picture and the water texture come from a CDN).
+Easiest, and it updates itself: in Lively click **+** and paste
+**https://sullivanjjost.github.io/ying-yang/**
+
+Or offline: drag `MoonGardenKoi.zip` onto the Lively window (no need to unzip it).
+
+Then turn on mouse input: **Settings → Wallpaper → Wallpaper Input → Mouse**.
+It needs internet to start (Three.js, the moon picture, the water texture and the bird come from a CDN).
 
 ## What you can do
 - **Move the mouse:** the camera drifts with you and the water stirs where you point.
-- **Click the pond:** drop food. The nearest koi leaves its dot to eat, then swims back.
-- **Click anywhere:** a gust of wind sends more leaves off the maple.
+- **Click the pond:** drop food. The nearest koi leaves the circle to eat, then swims back.
+- **Click anywhere:** a gust of wind shakes petals off the cherry tree.
 
 ## Tweaking
 Open `main.js` and edit `CONFIG` at the top:
 - `maxFps: 30` halves GPU use (good for laptops); `maxPixelRatio: 1` helps too.
-- `yinYangTurnSpeed`, `darkKoiTint`, `koiSize`, `fallingLeaves`, `leafColors`.
+- `yinYangTurnSpeed`, `koiSize`, `koiColors`, `birds`, `fallingPetals`, `blossomColors`.
 
-## Swapping models
-Replace a file in `assets/` with a new `.glb` of the same name.
+## Made in Blender
+- `tools/build_koi.py` sculpts the koi: a full body, long pleated "butterfly" fins with
+  ragged edges, a long two-lobed tail and curling whiskers. The scales and the swimming
+  are added in the wallpaper.
+- `tools/build_buildings.py` models the houses and pagoda: walls, timber frames, lattice
+  windows and curved tiled roofs with upturned corners.
 
-## The buildings (Blender)
-`tools/build_buildings.py` models the houses and pagoda in Blender: whitewashed
-walls, timber frames, stone plinths, red doors, glowing lattice windows and curved
-tiled roofs with upturned corners. To change them (for example roof curve or tile size),
-edit the script and run it with Blender:
+To change one, edit the script and run it with Blender:
 
-    blender --background --python tools/build_buildings.py
+    blender --background --python tools/build_koi.py
 
 ## Files
 - `index.html` – page, import map for Three.js
 - `style.css` – full-screen canvas, fade-in, error box
 - `main.js` – the whole scene, in labelled sections
 - `LivelyInfo.json`, `thumbnail.jpg` – Lively's listing info
-- `assets/` – your models and the moonlit-night sky (see `ASSET_SOURCES.md`)
+- `assets/` – models and the night sky (see `ASSET_SOURCES.md`)

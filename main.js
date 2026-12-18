@@ -4,14 +4,18 @@
 //   • The pond is the symbol. Its floor is split by the S-curve into black slate
 //     (yin) and pale stone (yang), and it turns slowly, because yin and yang are
 //     always flowing into each other.
-//   • The koi are the two dots, the "seed of the opposite": the light koi swims in
-//     the dark half and the dark koi in the light half, turning with the symbol.
-//   • Above it, the full moon; behind it, a misty valley with terraced hills, a
-//     river, a village of tiled-roof houses (modelled in Blender) and a pagoda.
+//   • The koi are the two dots, the "seed of the opposite": a white koi swims in
+//     the black half and a black koi in the white half, chasing each other's tail
+//     round the circle as the symbol turns.
+//   • The world is black, white and grey, like an ink painting. Only the cherry
+//     tree keeps its colour. The moon is black and the birds are white: each is
+//     the opposite of what you expect, which is the point of the symbol.
+//   • Behind the pond, a misty valley: terraced hills and a village of tiled-roof
+//     houses (modelled in Blender) joined by stone paths.
 //
 //   Move the mouse  -> the camera drifts with you and the water stirs
 //   Click the pond  -> drop food; the nearest koi leaves its place to eat, then returns
-//   Click anywhere  -> a gust of wind shakes leaves off the maple
+//   Click anywhere  -> a gust of wind shakes petals off the cherry tree
 //
 // Three.js comes from a CDN through the import map in index.html.
 // Everything you might want to tweak is in CONFIG.
@@ -20,7 +24,7 @@
   const THREE = await import('three');
   const { GLTFLoader } = await import('three/addons/loaders/GLTFLoader.js');
   const { RGBELoader } = await import('three/addons/loaders/RGBELoader.js');
-  const SkeletonUtils = await import('three/addons/utils/SkeletonUtils.js');
+  const { mergeGeometries } = await import('three/addons/utils/BufferGeometryUtils.js');
 
   // -------------------------------------------------------------------------
   // CONFIG
@@ -29,8 +33,7 @@
   const CONFIG = {
     // Models in ./assets. To swap one, replace the file (same name).
     assets: {
-      koi: 'assets/koi.glb',
-      maple: 'assets/maple.glb',
+      koi: 'assets/koi_sculpt.glb',   // built by tools/build_koi.py
       lily: 'assets/lily.glb',
       boulders: 'assets/boulders.glb',
       fern: 'assets/fern.glb',
@@ -43,13 +46,16 @@
     },
     moonTexture: `${THREE_REPO}/textures/planets/moon_1024.jpg`,
     waterNormals: `${THREE_REPO}/textures/waternormals.jpg`,
+    birdModel: `${THREE_REPO}/models/gltf/Stork.glb`,
 
     pondRadius: 5,
-    yinYangTurnSpeed: 0.06,    // how fast the pond symbol turns (radians per second)
-    koiSize: 0.55,
-    darkKoiTint: '#4a4240',    // the yin koi; '#ffffff' leaves it in natural colors
-    fallingLeaves: 240,
-    leafColors: ['#9e1420', '#c22a2a', '#7a0e18', '#d9534a', '#efe6dc'],
+    yinYangTurnSpeed: 0.2,     // how fast the symbol (and the koi chasing round it) turns, radians per second
+    koiSize: 1.15,
+    koiColors: ['#f4f2ee', '#0a0a0a'],   // the koi in the black half, the koi in the white half
+    birds: 6,
+    fallingPetals: 260,
+    // The only colour in the scene: cherry blossom pinks (and a little white).
+    blossomColors: ['#f7c3d2', '#f4a6bf', '#fbd6e2', '#ec8aac', '#fff1f5'],
 
     maxPixelRatio: 2,          // lower to 1 on a weak laptop
     maxFps: 60,                // 30 is plenty for a wallpaper and halves GPU use
@@ -68,9 +74,9 @@
   renderer.shadowMap.type = THREE.PCFSoftShadowMap;
   document.body.appendChild(renderer.domElement);
 
-  const HAZE = new THREE.Color('#1a2230');   // moonlit mist on the horizon
+  const HAZE = new THREE.Color('#6f6f6f');   // grey mist, like ink washed thin on paper
   const scene = new THREE.Scene();
-  scene.fog = new THREE.FogExp2(HAZE, 0.0105);
+  scene.fog = new THREE.FogExp2(HAZE, 0.012);
 
   const camera = new THREE.PerspectiveCamera(42, window.innerWidth / window.innerHeight, 0.1, 700);
   const CAM_HOME = new THREE.Vector3(0, 6.2, 15);
@@ -131,6 +137,24 @@
     return holder;
   }
 
+  // Black, white and grey: every material is turned to greyscale as it is drawn,
+  // except the ones marked keepColor (the cherry blossoms).
+  const MONO = (shader) => {
+    shader.fragmentShader = shader.fragmentShader.replace('#include <fog_fragment>',
+      '#include <fog_fragment>\n\tgl_FragColor.rgb = vec3(dot(gl_FragColor.rgb, vec3(0.2126, 0.7152, 0.0722)));');
+  };
+  function makeMonochrome(root) {
+    root.traverse((o) => {
+      for (const m of [].concat(o.material || [])) {
+        if (m.userData.keepColor || m.userData.mono) continue;
+        const before = m.onBeforeCompile;      // keep any other change (the koi's swimming)
+        m.onBeforeCompile = (shader, r) => { before.call(m, shader, r); MONO(shader); };
+        m.userData.mono = true;
+        m.needsUpdate = true;
+      }
+    });
+  }
+
   function canvasTexture(size, draw) {
     const c = document.createElement('canvas');
     c.width = c.height = size;
@@ -144,18 +168,18 @@
   // Sky, light, moon, stars
   // -------------------------------------------------------------------------
   async function setupSky() {
-    // Gradient dome: deep night overhead, misty blue at the horizon.
+    // Gradient dome: charcoal overhead, pale grey mist at the horizon.
     const dome = new THREE.Mesh(
       new THREE.SphereGeometry(600, 32, 16),
       new THREE.MeshBasicMaterial({
         side: THREE.BackSide, fog: false, depthWrite: false,
         map: canvasTexture(256, (g, s) => {
           const grad = g.createLinearGradient(0, 0, 0, s);
-          grad.addColorStop(0, '#05070c');
-          grad.addColorStop(0.3, '#0f1521');
-          grad.addColorStop(0.47, '#2e3a4b');
-          grad.addColorStop(0.5, '#334052');
-          grad.addColorStop(1, '#1a2230');
+          grad.addColorStop(0, '#0c0c0c');
+          grad.addColorStop(0.28, '#262626');
+          grad.addColorStop(0.44, '#5a5a5a');
+          grad.addColorStop(0.5, '#7a7a7a');
+          grad.addColorStop(1, '#555555');
           g.fillStyle = grad;
           g.fillRect(0, 0, s, s);
         }),
@@ -175,9 +199,9 @@
     }
   }
 
-  scene.add(new THREE.HemisphereLight('#7d93b5', '#0c0a08', 0.55));
+  scene.add(new THREE.HemisphereLight('#d8d8d8', '#161616', 0.6));
 
-  const moonLight = new THREE.DirectionalLight('#cddcff', 2.4);
+  const moonLight = new THREE.DirectionalLight('#ffffff', 2.4);
   moonLight.position.set(10, 14, -12);
   moonLight.castShadow = true;
   moonLight.shadow.mapSize.set(2048, 2048);
@@ -186,19 +210,18 @@
   moonLight.shadow.normalBias = 0.03;
   scene.add(moonLight);
 
-  const frontFill = new THREE.DirectionalLight('#9fb4d8', 0.45);
+  const frontFill = new THREE.DirectionalLight('#ffffff', 0.5);
   frontFill.position.set(-3, 6, 12);
   scene.add(frontFill);
 
   async function createMoon() {
     const map = await loadTexture(CONFIG.moonTexture);
     if (map) map.colorSpace = THREE.SRGBColorSpace;
+    // A black moon: the yin of the night sky, its craters just visible,
+    // with a white glow around its edge like an eclipse.
     const moon = new THREE.Mesh(
       new THREE.SphereGeometry(16, 64, 64),
-      new THREE.MeshStandardMaterial({
-        color: '#ffffff', map, emissive: '#f3ead8', emissiveMap: map,
-        emissiveIntensity: map ? 1.3 : 0.9, roughness: 1, fog: false,
-      }),
+      new THREE.MeshBasicMaterial({ color: map ? '#3a3a3a' : '#0a0a0a', map, fog: false }),
     );
     moon.position.set(95, 70, -420);
     moon.rotation.y = -0.4;
@@ -207,15 +230,19 @@
     const halo = new THREE.Sprite(new THREE.SpriteMaterial({
       fog: false, depthWrite: false, transparent: true,
       map: canvasTexture(256, (g, s) => {
-        const grad = g.createRadialGradient(s / 2, s / 2, s * 0.15, s / 2, s / 2, s / 2);
-        grad.addColorStop(0, 'rgba(255,240,220,0.32)');
-        grad.addColorStop(1, 'rgba(255,240,220,0)');
+        const grad = g.createRadialGradient(s / 2, s / 2, 0, s / 2, s / 2, s / 2);
+        grad.addColorStop(0, 'rgba(255,255,255,0)');
+        grad.addColorStop(0.395, 'rgba(255,255,255,0)');
+        grad.addColorStop(0.41, 'rgba(255,255,255,0.95)');
+        grad.addColorStop(0.47, 'rgba(255,255,255,0.45)');
+        grad.addColorStop(0.65, 'rgba(255,255,255,0.12)');
+        grad.addColorStop(1, 'rgba(255,255,255,0)');
         g.fillStyle = grad;
         g.fillRect(0, 0, s, s);
       }),
     }));
-    halo.scale.setScalar(90);
-    halo.position.copy(moon.position).z += 5;
+    halo.scale.setScalar(80);
+    halo.position.copy(moon.position).z += 17;
     scene.add(halo);
   }
 
@@ -231,25 +258,42 @@
     const geo = new THREE.BufferGeometry();
     geo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
     const stars = new THREE.Points(geo, new THREE.PointsMaterial({
-      color: '#d6deff', size: 1.4, transparent: true, opacity: 0.7, fog: false, depthWrite: false,
+      color: '#ffffff', size: 1.3, transparent: true, opacity: 0.55, fog: false, depthWrite: false,
     }));
     scene.add(stars);
     return stars;
   }
 
   // -------------------------------------------------------------------------
-  // The valley: garden plateau, a drop to the valley floor, a river,
-  // terraced hills and mountain ridges fading into mist.
+  // The valley: garden plateau, a gentle drop to the valley floor,
+  // terraced hills with the village on them, and mountain ridges fading into mist.
   // -------------------------------------------------------------------------
-  const FLOOR = -7;                       // valley floor height
+  const FLOOR = -4;                       // valley floor height
   const HILLS = [                         // terraced hills: x, z, radius, height
-    { x: -36, z: -70, r: 26, h: 12 },
-    { x: 40, z: -86, r: 28, h: 13 },
-    { x: -70, z: -115, r: 28, h: 16 },
+    { x: -27, z: -50, r: 21, h: 9 },
+    { x: 29, z: -55, r: 21, h: 10 },
+    { x: -58, z: -86, r: 26, h: 15 },
+    { x: 60, z: -96, r: 26, h: 14 },
   ];
-  const riverX = (z) => 14 + Math.sin(z * 0.032 + 0.9) * 10 + Math.sin(z * 0.011) * 7;
 
-  function terrainHeight(x, z) {
+  // The village: [model, x, z, turn]. Each house sits on a small levelled pad,
+  // and stone paths join the houses to each other and to the garden.
+  const VILLAGE = [
+    // Left hill
+    ['houseLong', -20, -37, 0.15], ['houseSmall', -30, -40, 0.35], ['houseTall', -14, -46, -0.2],
+    ['houseSmall', -33, -50, 0.5], ['houseLong', -23, -55, 0.05], ['pagoda', -28, -64, 0.2],
+    ['houseTall', -39, -60, 0.4],
+    // Valley floor between the hills
+    ['houseSmall', -4, -42, 0.05], ['courtyard', 4, -55, -0.1],
+    // Right hill
+    ['houseSmall', 15, -38, -0.3], ['houseTall', 24, -45, -0.25], ['houseLong', 34, -50, -0.4],
+    ['houseSmall', 21, -58, -0.1], ['houseSmall', 38, -62, -0.5], ['pagoda', 29, -68, -0.2],
+    // Further up the valley
+    ['houseLong', -50, -78, 0.25], ['houseSmall', 50, -84, -0.3],
+  ];
+  const padRadius = (name) => (name === 'courtyard' ? 7.5 : 4.2);
+
+  function baseHeight(x, z) {
     // The garden plateau around the pond, falling away to the valley.
     const plateau = 1 - smoothstep(14, 26, Math.hypot(x * 0.8, z));
     let h = FLOOR + fbm(x * 0.05, z * 0.05) * 1.6;
@@ -264,12 +308,19 @@
     // Mountains: ridges that grow taller with distance and to the sides.
     const far = smoothstep(120, 230, -z) + smoothstep(90, 170, Math.abs(x)) * smoothstep(0, 80, -z);
     h += far * (ridged(x * 0.011, z * 0.011) * 34 + fbm(x * 0.03, z * 0.03) * 8);
-    // Carve the river channel.
-    const rd = Math.abs(x - riverX(z));
-    const width = 2.2 + smoothstep(-200, -30, z) * 2.5;
-    h = Math.min(h, h - (1 - smoothstep(width, width + 3, rd)) * (h - (FLOOR - 1.2)));
     // Blend into the flat garden.
     return h * (1 - plateau);
+  }
+
+  // Level the ground under each house.
+  const PADS = VILLAGE.map(([name, x, z]) => ({ x, z, r: padRadius(name), h: baseHeight(x, z) }));
+  function terrainHeight(x, z) {
+    let h = baseHeight(x, z);
+    for (const p of PADS) {
+      const d = Math.hypot(x - p.x, z - p.z);
+      if (d < p.r + 3) h += (p.h - h) * (1 - smoothstep(p.r, p.r + 3, d));
+    }
+    return h;
   }
 
   function createTerrain() {
@@ -290,14 +341,15 @@
     geo.setIndex(keep);
     geo.computeVertexNormals();
 
-    // Color by height and steepness: dark grass, mossy terrace walls, grey rock up high.
+    // Shades of grey, like layered ink washes: dark flats, lighter terrace walls
+    // and rock, pale peaks, with mottling so the ground never looks flat.
     const n = geo.attributes.normal, colors = new Float32Array(p.count * 3);
-    const grass = new THREE.Color('#1f2b1d'), moss = new THREE.Color('#2f3a24'), rock = new THREE.Color('#2a2f33'), c = new THREE.Color();
+    const c = new THREE.Color();
     for (let i = 0; i < p.count; i++) {
-      const steep = 1 - n.getY(i), y = p.getY(i);
-      c.copy(grass).lerp(moss, fbm(p.getX(i) * 0.2, p.getZ(i) * 0.2));
-      c.lerp(rock, Math.min(1, smoothstep(0.25, 0.6, steep) * 0.8 + smoothstep(8, 40, y)));
-      c.toArray(colors, i * 3);
+      const steep = 1 - n.getY(i), y = p.getY(i), x = p.getX(i), z = p.getZ(i);
+      let g = 0.03 + fbm(x * 0.15, z * 0.15) * 0.04 + (noise(x * 1.3, z * 1.3) - 0.5) * 0.025;
+      g += smoothstep(0.2, 0.6, steep) * 0.07 + smoothstep(4, 40, y) * 0.25;
+      c.setScalar(g).toArray(colors, i * 3);
     }
     geo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
     const terrain = new THREE.Mesh(geo, new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 1 }));
@@ -305,23 +357,91 @@
     scene.add(terrain);
   }
 
-  function createRiver() {
-    const pts = [];
-    for (let z = -330; z <= -12; z += 2) pts.push(new THREE.Vector3(riverX(z), 0, z));
-    const pos = [], idx = [];
-    pts.forEach((pt, i) => {
-      const w = 2.4 + smoothstep(-200, -30, pt.z) * 2.4;
-      pos.push(pt.x - w, FLOOR - 0.55, pt.z, pt.x + w, FLOOR - 0.55, pt.z);
-      if (i) idx.push(i * 2 - 2, i * 2, i * 2 - 1, i * 2 - 1, i * 2, i * 2 + 1);
+  // Stone paths: the houses are joined in a network (each new house links to the
+  // nearest one already joined), and the first one to the garden.
+  function createPaths() {
+    const nodes = [{ x: 0, z: -18 }, ...VILLAGE.map(([, x, z]) => ({ x, z }))];
+    const joined = [0], links = [];
+    while (joined.length < nodes.length) {
+      let best = null;
+      for (let i = 0; i < nodes.length; i++) {
+        if (joined.includes(i)) continue;
+        for (const j of joined) {
+          const d = Math.hypot(nodes[i].x - nodes[j].x, nodes[i].z - nodes[j].z);
+          if (!best || d < best.d) best = { i, j, d };
+        }
+      }
+      joined.push(best.i);
+      links.push([nodes[best.j], nodes[best.i]]);
+    }
+
+    const pos = [], col = [], idx = [];
+    const halfWidth = 0.55;
+    links.forEach(([a, b], k) => {
+      // A gentle bend in each path.
+      const len = Math.hypot(b.x - a.x, b.z - a.z);
+      const nx = -(b.z - a.z) / len, nz = (b.x - a.x) / len, bend = Math.sin(k * 12.9) * len * 0.12;
+      const curve = new THREE.QuadraticBezierCurve(
+        new THREE.Vector2(a.x, a.z),
+        new THREE.Vector2((a.x + b.x) / 2 + nx * bend, (a.z + b.z) / 2 + nz * bend),
+        new THREE.Vector2(b.x, b.z),
+      );
+      const steps = Math.ceil(len / 0.5), first = pos.length / 3;
+      for (let i = 0; i <= steps; i++) {
+        const p = curve.getPoint(i / steps), t = curve.getTangent(i / steps);
+        for (const side of [-1, 1]) {
+          const x = p.x - t.y * halfWidth * side, z = p.y + t.x * halfWidth * side;
+          pos.push(x, terrainHeight(x, z) + 0.1, z);
+          const g = 0.3 + (noise(x * 3, z * 3) - 0.5) * 0.1;   // pale, worn flagstones
+          col.push(g, g, g);
+        }
+        if (i) { const v = first + i * 2; idx.push(v - 2, v, v - 1, v - 1, v, v + 1); }
+      }
     });
     const geo = new THREE.BufferGeometry();
     geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+    geo.setAttribute('color', new THREE.Float32BufferAttribute(col, 3));
     geo.setIndex(idx);
     geo.computeVertexNormals();
-    const river = new THREE.Mesh(geo, new THREE.MeshPhysicalMaterial({
-      color: '#0d1a22', roughness: 0.08, clearcoat: 1, envMapIntensity: 1.6,
+    const paths = new THREE.Mesh(geo, new THREE.MeshStandardMaterial({
+      vertexColors: true, roughness: 0.95, side: THREE.DoubleSide,
+      polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2,
     }));
-    scene.add(river);
+    paths.receiveShadow = true;
+    scene.add(paths);
+    return links;
+  }
+
+  // Dark pines dotted over the hills, like dabs of ink. They keep clear of the
+  // garden, the houses and the paths.
+  function createPines(links) {
+    const parts = [new THREE.CylinderGeometry(0.12, 0.18, 1.2, 6).translate(0, 0.6, 0)];
+    for (const [y, r, h] of [[1.0, 1.3, 1.8], [1.9, 1.0, 1.6], [2.7, 0.65, 1.4]]) parts.push(new THREE.ConeGeometry(r, h, 7).translate(0, y + h / 2, 0));
+    const geo = mergeGeometries(parts.map((g) => g.toNonIndexed()));
+    geo.computeVertexNormals();
+    const near = (x, z) => {
+      if (Math.hypot(x * 0.8, z) < 24) return true;
+      if (PADS.some((p) => Math.hypot(x - p.x, z - p.z) < p.r + 1.5)) return true;
+      return links.some(([a, b]) => {
+        const dx = b.x - a.x, dz = b.z - a.z, t = Math.max(0, Math.min(1, ((x - a.x) * dx + (z - a.z) * dz) / (dx * dx + dz * dz)));
+        return Math.hypot(x - a.x - dx * t, z - a.z - dz * t) < 3.5;
+      });
+    };
+    const count = 220, pines = new THREE.InstancedMesh(geo, new THREE.MeshStandardMaterial({ color: '#2a2a2a', roughness: 1, flatShading: true }), count);
+    const m = new THREE.Matrix4(), q = new THREE.Quaternion(), sc = new THREE.Vector3(), p = new THREE.Vector3(), c = new THREE.Color();
+    let n = 0;
+    for (let tries = 0; n < count && tries < 6000; tries++) {
+      const x = (Math.random() - 0.5) * 170, z = -22 - Math.random() * 110;
+      if (near(x, z)) continue;
+      // Pines grow in groves: keep a spot only where the noise says "wood".
+      if (noise(x * 0.06 + 3, z * 0.06) < 0.5) continue;
+      const k = 0.7 + Math.random() * 0.8;
+      p.set(x, terrainHeight(x, z) - 0.2, z);
+      pines.setMatrixAt(n, m.compose(p, q.setFromAxisAngle(new THREE.Vector3(0, 1, 0), Math.random() * 6), sc.set(k, k * (0.9 + Math.random() * 0.5), k)));
+      pines.setColorAt(n++, c.setScalar(0.5 + Math.random() * 0.7));
+    }
+    pines.count = n;
+    scene.add(pines);
   }
 
   // Soft drifting mist banks between the hills.
@@ -339,13 +459,13 @@
     });
     tex.wrapS = THREE.RepeatWrapping;
     const banks = [];
-    for (const [z, y, op, w] of [[-44, FLOOR + 3, 0.5, 240], [-78, FLOOR + 6, 0.55, 320], [-115, FLOOR + 10, 0.65, 440], [-165, FLOOR + 18, 0.75, 600]]) {
+    for (const [z, y, op, w] of [[-74, FLOOR + 4, 0.45, 300], [-110, FLOOR + 9, 0.6, 440], [-165, FLOOR + 18, 0.75, 600]]) {
       const t = tex.clone();
       t.repeat.set(w / 160, 1);
       t.offset.x = Math.random();
       const m = new THREE.Mesh(
         new THREE.PlaneGeometry(w, 24 + -z * 0.12),
-        new THREE.MeshBasicMaterial({ map: t, color: '#9aa8ba', transparent: true, opacity: op, depthWrite: false }),
+        new THREE.MeshBasicMaterial({ map: t, color: '#c8c8c8', transparent: true, opacity: op, depthWrite: false }),
       );
       m.position.set(0, y, z);
       scene.add(m);
@@ -370,32 +490,16 @@
       templates[n] = n === 'courtyard' ? fit(root, { width: 11 }) : root;
     }
 
-    // [model, x, z, turn]
-    const layout = [
-      // Left hill village, stepping up the terraces.
-      ['houseLong', -24, -38, 0.15], ['houseSmall', -34, -40, 0.35], ['houseTall', -18, -46, -0.2],
-      ['houseSmall', -38, -50, 0.5], ['houseLong', -27, -56, 0.05], ['houseSmall', -14, -56, -0.35],
-      ['pagoda', -31, -63, 0.2], ['houseTall', -42, -62, 0.4],
-      // Across the river.
-      ['houseSmall', 24, -46, -0.3], ['houseTall', 31, -58, -0.25], ['houseLong', 42, -64, -0.4],
-      ['courtyard', 30, -76, -0.2], ['houseSmall', 20, -66, -0.1], ['houseSmall', 46, -78, -0.5],
-      // Far up the valley.
-      ['pagoda', -58, -96, 0.3], ['houseLong', -48, -88, 0.25], ['houseSmall', 6, -98, 0],
-    ];
-    for (const [n, x0, z0, turn] of layout) {
-      const x = x0 * 1.15, z = z0 - 18;         // the layout sits further up the valley
+    for (const [n, x, z, turn] of VILLAGE) {
       const b = templates[n].clone();
-      // Sit on the lowest point under the footprint so nothing floats off a terrace edge.
-      let ground = Infinity;
-      for (const [dx, dz] of [[0, 0], [-2.5, -2], [2.5, -2], [-2.5, 2], [2.5, 2]]) ground = Math.min(ground, terrainHeight(x + dx, z + dz));
-      b.position.set(x, ground - 0.25, z);
+      b.position.set(x, terrainHeight(x, z) - 0.15, z);   // on its levelled pad
       b.rotation.y = turn;
       scene.add(b);
     }
 
-    // A few warm lights spill out of the windows.
-    for (const [x, z] of [[-30, -64], [37, -80], [-36, -79]]) {
-      const l = new THREE.PointLight('#ff9a52', 60, 26, 2);
+    // Lamplight spills out of a few windows onto the paths.
+    for (const [x, z] of [[-22, -50], [24, -52], [-2, -48]]) {
+      const l = new THREE.PointLight('#ffffff', 40, 20, 2);
       l.position.set(x, terrainHeight(x, z) + 3, z + 4);
       scene.add(l);
     }
@@ -429,7 +533,7 @@
     const hole = new THREE.Path();
     hole.absarc(0, 0, R + 0.05, 0, Math.PI * 2, true);
     ringShape.holes.push(hole);
-    const ring = new THREE.Mesh(new THREE.ShapeGeometry(ringShape, 96), new THREE.MeshStandardMaterial({ color: '#1f2a1d', roughness: 1 }));
+    const ring = new THREE.Mesh(new THREE.ShapeGeometry(ringShape, 96), new THREE.MeshStandardMaterial({ color: '#3b3b3b', roughness: 1 }));
     ring.rotation.x = -Math.PI / 2;
     ring.position.y = 0.03;
     ring.receiveShadow = true;
@@ -438,7 +542,7 @@
     // Stone wall of the basin.
     const wall = new THREE.Mesh(
       new THREE.CylinderGeometry(R + 0.05, bedRadius, POND_DEPTH, 128, 1, true),
-      new THREE.MeshStandardMaterial({ color: '#1b1d1e', roughness: 0.95, side: THREE.BackSide }),
+      new THREE.MeshStandardMaterial({ color: '#1a1a1a', roughness: 0.95, side: THREE.BackSide }),
     );
     wall.position.y = -POND_DEPTH / 2;
     wall.receiveShadow = true;
@@ -447,7 +551,7 @@
     // Dressed-stone rim: the outer circle of the symbol.
     const rim = new THREE.Mesh(
       new THREE.TorusGeometry(R + 0.1, 0.11, 12, 160),
-      new THREE.MeshStandardMaterial({ color: '#5b5852', roughness: 0.85 }),
+      new THREE.MeshStandardMaterial({ color: '#9a9a9a', roughness: 0.85 }),
     );
     rim.rotation.x = -Math.PI / 2;
     rim.position.y = -0.02;
@@ -459,8 +563,8 @@
     pivot.position.y = -POND_DEPTH;
     scene.add(pivot);
     const shapeGeo = new THREE.ShapeGeometry(taijituShape(bedRadius), 64);
-    const yin = new THREE.Mesh(shapeGeo, new THREE.MeshStandardMaterial({ color: '#0b0c0e', roughness: 0.45 }));
-    const yang = new THREE.Mesh(shapeGeo, new THREE.MeshStandardMaterial({ color: '#d9d3c5', roughness: 0.8 }));
+    const yin = new THREE.Mesh(shapeGeo, new THREE.MeshStandardMaterial({ color: '#050505', roughness: 0.45 }));
+    const yang = new THREE.Mesh(shapeGeo, new THREE.MeshStandardMaterial({ color: '#e8e8e8', roughness: 0.8 }));
     yang.rotation.z = Math.PI;                 // the same shape turned half-way round
     const disc = new THREE.Group();
     disc.add(yin, yang);
@@ -511,9 +615,9 @@
       normalMap.repeat.set(3, 3);
     }
     const material = new THREE.MeshPhysicalMaterial({
-      color: '#0e2b30', roughness: 0.04, ior: 1.33, clearcoat: 1, clearcoatRoughness: 0.05,
+      color: '#303030', roughness: 0.04, ior: 1.33, clearcoat: 1, clearcoatRoughness: 0.05,
       normalMap, normalScale: new THREE.Vector2(0.15, 0.15),
-      transparent: true, opacity: 0.48, envMapIntensity: 1.0, depthWrite: false,
+      transparent: true, opacity: 0.4, envMapIntensity: 1.0, depthWrite: false,
     });
     const water = new THREE.Mesh(geo, material);
     water.receiveShadow = true;
@@ -556,15 +660,162 @@
   }
 
   // -------------------------------------------------------------------------
-  // Garden: maple, rocks, ferns, lilies
+  // The cherry tree: the only colour in the world
+  // -------------------------------------------------------------------------
+  // Small seeded random numbers, so the tree grows the same every time.
+  function seeded(a) {
+    return () => {
+      a |= 0; a = (a + 0x6d2b79f5) | 0;
+      let t = Math.imul(a ^ (a >>> 15), 1 | a);
+      t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+      return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+    };
+  }
+
+  // A tube along a curve whose radius shrinks from r0 to r1.
+  function taperedTube(curve, r0, r1, tubular, radial) {
+    const geo = new THREE.TubeGeometry(curve, tubular, 1, radial, false);
+    const pos = geo.attributes.position, v = new THREE.Vector3();
+    for (let i = 0; i <= tubular; i++) {
+      const center = curve.getPointAt(i / tubular), r = THREE.MathUtils.lerp(r0, r1, i / tubular);
+      for (let j = 0; j <= radial; j++) {
+        const k = i * (radial + 1) + j;
+        v.fromBufferAttribute(pos, k).sub(center).multiplyScalar(r).add(center);
+        pos.setXYZ(k, v.x, v.y, v.z);
+      }
+    }
+    geo.computeVertexNormals();
+    return geo;
+  }
+
+  // One petal, gently curled; five of them make a flower.
+  function petalShape() {
+    const s = new THREE.Shape();
+    s.moveTo(0, 0);
+    s.bezierCurveTo(0.4, 0.3, 0.3, 0.9, 0.08, 1.0);
+    s.lineTo(0, 0.9);                  // the little notch at the tip of a cherry petal
+    s.lineTo(-0.08, 1.0);
+    s.bezierCurveTo(-0.3, 0.9, -0.4, 0.3, 0, 0);
+    return s;
+  }
+  function flowerGeometry() {
+    const parts = [];
+    for (let i = 0; i < 5; i++) {
+      const g = new THREE.ShapeGeometry(petalShape(), 5);
+      g.rotateX(-0.35);
+      g.rotateZ((i / 5) * Math.PI * 2);
+      parts.push(g);
+    }
+    const geo = mergeGeometries(parts);
+    geo.rotateX(-Math.PI / 2);
+    geo.computeVertexNormals();
+    return geo;
+  }
+  function singlePetalGeometry() {
+    const g = new THREE.ShapeGeometry(petalShape(), 5);
+    const p = g.attributes.position;
+    for (let i = 0; i < p.count; i++) p.setZ(i, p.getX(i) ** 2 * 0.6);
+    g.computeVertexNormals();
+    return g;
+  }
+
+  const blossomMaterial = new THREE.MeshPhysicalMaterial({
+    roughness: 0.55, sheen: 0.7, sheenRoughness: 0.5, sheenColor: '#ffe3ec',
+    emissive: '#3a1420', side: THREE.DoubleSide,
+  });
+  blossomMaterial.userData.keepColor = true;
+  const pickBlossom = (c) => c.set(CONFIG.blossomColors[Math.floor(Math.random() * CONFIG.blossomColors.length)]);
+
+  function createCherryTree() {
+    const rand = seeded(7);
+    const branches = [], tips = [];
+    // The trunk bends in an S, like the line through the yin-yang.
+    const trunk = new THREE.CatmullRomCurve3([
+      new THREE.Vector3(0.2, -0.1, 0), new THREE.Vector3(0.9, 1.3, 0.1), new THREE.Vector3(-0.6, 2.9, -0.1),
+      new THREE.Vector3(-0.3, 4.4, 0.1), new THREE.Vector3(0.6, 5.6, 0),
+    ]);
+    branches.push(taperedTube(trunk, 0.5, 0.22, 40, 14));
+
+    const grow = (start, dir, length, radius, depth) => {
+      const pts = [start.clone()], p = start.clone(), d = dir.clone();
+      for (let k = 0; k < 4; k++) {
+        d.x += (rand() - 0.5) * 0.5; d.z += (rand() - 0.5) * 0.5; d.y += (rand() - 0.5) * 0.3 + 0.04;
+        d.normalize();
+        p.addScaledVector(d, length / 4);
+        pts.push(p.clone());
+      }
+      const curve = new THREE.CatmullRomCurve3(pts);
+      branches.push(taperedTube(curve, radius, radius * 0.62, 10, 6));
+      if (depth === 0) { tips.push(p.clone()); return; }
+      for (let c = 0, n = depth > 2 ? 2 : 3; c < n; c++) {
+        const axis = new THREE.Vector3(rand() - 0.5, rand() - 0.5, rand() - 0.5).normalize();
+        const childDir = d.clone().applyAxisAngle(axis, 0.45 + rand() * 0.5);
+        childDir.y = Math.max(childDir.y, -0.15);
+        grow(curve.getPointAt(0.55 + rand() * 0.45), childDir.normalize(), length * (0.68 + rand() * 0.1), radius * 0.6, depth - 1);
+      }
+      if (depth <= 2) tips.push(p.clone());
+    };
+    grow(trunk.getPointAt(0.78), new THREE.Vector3(-1, 0.45, 0.15).normalize(), 2.6, 0.2, 4);
+    grow(trunk.getPointAt(0.88), new THREE.Vector3(-0.5, 1, -0.3).normalize(), 2.2, 0.17, 4);
+    grow(trunk.getPointAt(1.0), new THREE.Vector3(0.6, 1, 0.2).normalize(), 2.0, 0.15, 4);
+    grow(trunk.getPointAt(0.95), new THREE.Vector3(1, 0.35, -0.2).normalize(), 1.8, 0.13, 3);
+    grow(trunk.getPointAt(0.55), new THREE.Vector3(1, 0.25, 0.3).normalize(), 1.5, 0.11, 3);
+    // Roots gripping the ground.
+    for (let i = 0; i < 7; i++) {
+      const a = (i / 7) * Math.PI * 2 + rand() * 0.5;
+      const end = new THREE.Vector3(Math.cos(a) * (1.4 + rand()), -0.3, Math.sin(a) * (1.2 + rand() * 0.6));
+      branches.push(taperedTube(new THREE.CatmullRomCurve3([new THREE.Vector3(0.2, 0.8, 0), new THREE.Vector3(end.x * 0.45, 0.55, end.z * 0.45), end]), 0.22, 0.04, 14, 7));
+    }
+
+    // Dark, ink-black bark with a rough grain.
+    const grain = canvasTexture(256, (g, size) => {
+      g.fillStyle = '#808080'; g.fillRect(0, 0, size, size);
+      for (let i = 0; i < 900; i++) {
+        const v = 90 + Math.random() * 90;
+        g.fillStyle = `rgb(${v},${v},${v})`;
+        g.fillRect(Math.random() * size, Math.random() * size, 1 + Math.random() * 2, 6 + Math.random() * 30);
+      }
+    });
+    grain.wrapS = grain.wrapT = THREE.RepeatWrapping;
+    grain.repeat.set(3, 1);
+    const tree = new THREE.Group();
+    const wood = new THREE.Mesh(mergeGeometries(branches), new THREE.MeshStandardMaterial({
+      color: '#262422', roughness: 0.95, bumpMap: grain, bumpScale: 2.5,
+    }));
+    wood.castShadow = wood.receiveShadow = true;
+    tree.add(wood);
+
+    // Clouds of blossom round every branch tip.
+    const perTip = 34;
+    const blossoms = new THREE.InstancedMesh(flowerGeometry(), blossomMaterial, tips.length * perTip);
+    const m = new THREE.Matrix4(), q = new THREE.Quaternion(), e = new THREE.Euler(), sc = new THREE.Vector3(), p = new THREE.Vector3(), c = new THREE.Color();
+    let n = 0;
+    for (const tip of tips) {
+      for (let i = 0; i < perTip; i++) {
+        p.set(rand() - 0.5, (rand() - 0.3) * 0.8, rand() - 0.5).multiplyScalar(1.25).add(tip);
+        q.setFromEuler(e.set(rand() * 6.28, rand() * 6.28, rand() * 6.28));
+        sc.setScalar(0.08 + rand() * 0.06);
+        blossoms.setMatrixAt(n, m.compose(p, q, sc));
+        blossoms.setColorAt(n++, pickBlossom(c));
+      }
+    }
+    blossoms.castShadow = true;
+    tree.add(blossoms);
+    tree.userData.tips = tips;
+    return tree;
+  }
+
+  // -------------------------------------------------------------------------
+  // Garden: cherry tree, rocks, ferns, lilies
   // -------------------------------------------------------------------------
   async function createGarden() {
     const R = CONFIG.pondRadius;
-    const [maple, boulders, fern, lily] = await Promise.all(['maple', 'boulders', 'fern', 'lily'].map(loadModel));
+    const [boulders, fern, lily] = await Promise.all(['boulders', 'fern', 'lily'].map(loadModel));
 
-    const tree = fit(prepare(maple.scene, { shade: 0.62 }), { height: 7 });
-    tree.position.set(-R - 0.6, 0, -2.6);
-    tree.rotation.y = 0.6;
+    const tree = createCherryTree();
+    tree.scale.setScalar(1.0);
+    tree.position.set(-R - 1.2, 0, -2.4);
+    tree.rotation.y = Math.PI - 0.5;     // the crown leans out over the pond
     scene.add(tree);
 
     const rocks = fit(prepare(boulders.scene, { shade: 0.5 }), { width: 3.4 });
@@ -605,59 +856,122 @@
   // -------------------------------------------------------------------------
   // Koi: the two dots of the symbol
   // -------------------------------------------------------------------------
+  // Overlapping rows of scales, drawn once and used as a bump map on the body.
+  // The head (the first fifth of the body) stays smooth.
+  function scaleTexture() {
+    const W = 512, H = 1024;
+    const c = document.createElement('canvas');
+    c.width = W; c.height = H;
+    const g = c.getContext('2d');
+    g.fillStyle = '#ffffff';
+    g.fillRect(0, 0, W, H);
+    const cols = 26, size = W / cols;
+    for (let row = 0; row * size * 0.55 < H; row++) {
+      const y = H * 0.2 + row * size * 0.55;
+      for (let col = -1; col <= cols; col++) {
+        const x = (col + (row % 2) * 0.5) * size;
+        const grad = g.createRadialGradient(x, y - size * 0.35, 0, x, y - size * 0.35, size * 0.75);
+        grad.addColorStop(0, '#ffffff');
+        grad.addColorStop(0.75, '#bdbdbd');
+        grad.addColorStop(1, '#6a6a6a');
+        g.fillStyle = grad;
+        g.beginPath();
+        g.arc(x, y - size * 0.35, size * 0.72, 0, Math.PI);
+        g.fill();
+      }
+    }
+    const t = new THREE.CanvasTexture(c);
+    t.wrapS = THREE.RepeatWrapping;
+    return t;
+  }
+
+  // The koi swims by bending its body in a travelling wave; its fins and tail
+  // ripple more the further they are from the body. (Model: head at +z.)
+  function addSwim(material, uniforms) {
+    const before = material.onBeforeCompile;
+    material.onBeforeCompile = (shader) => {
+      if (before) before(shader);
+      shader.uniforms.swimTime = uniforms.time;
+      shader.uniforms.swimTurn = uniforms.turn;
+      shader.vertexShader = 'uniform float swimTime;\nuniform float swimTurn;\n' + shader.vertexShader.replace('#include <begin_vertex>', `
+        vec3 transformed = vec3(position);
+        float back = clamp((1.0 - transformed.z) / 2.0, 0.0, 2.0);       // 0 at the snout, 1 at the tail root
+        float sway = sin(swimTime * 3.2 - back * 3.4) * 0.13 * back * back;
+        float off = length(transformed.xy);                                  // how far into a fin
+        transformed.x += sway + swimTurn * back * back * 0.35;
+        transformed.y += sin(swimTime * 2.6 - back * 4.0 + transformed.x * 3.0) * 0.06 * smoothstep(0.25, 1.0, off + back * 0.4);
+      `);
+    };
+    material.customProgramCacheKey = () => 'koi-swim';
+  }
+
   async function createKoi() {
     const gltf = await loadModel('koi');
-    const make = (tint, sign, phase) => {
-      const model = SkeletonUtils.clone(gltf.scene);
+    const scales = scaleTexture();
+    const make = (color, sign, phase) => {
+      const model = gltf.scene.clone(true);
+      const uniforms = { time: { value: 0 }, turn: { value: 0 } };
+      const dark = new THREE.Color(color).getHSL({}).l < 0.5;
       model.traverse((o) => {
-        if (o.isMesh) {
-          o.castShadow = true;
-          o.material = o.material.clone();
-          o.material.color.set(tint);
-          o.material.roughness = 0.35;
-          o.frustumCulled = false; // skinned bounds don't follow the swim animation
-        }
+        if (!o.isMesh) return;
+        const name = o.material.name;
+        const mat = new THREE.MeshPhysicalMaterial({
+          color: name === 'koi_eye' ? (dark ? '#3a3a3a' : '#050505') : color,
+          // Porcelain: soft and matte on the white koi, a glazed sheen on the black one.
+          roughness: name === 'koi_eye' ? 0.1 : dark ? 0.32 : 0.55,
+          clearcoat: dark ? 0.7 : 0.2, clearcoatRoughness: 0.3,
+          sheen: dark ? 0.3 : 0.6, sheenColor: '#ffffff',
+          side: name === 'koi_fin' ? THREE.DoubleSide : THREE.FrontSide,
+          transparent: name === 'koi_fin', opacity: name === 'koi_fin' ? 0.92 : 1,
+        });
+        if (name === 'koi_body') { mat.bumpMap = scales; mat.bumpScale = 1.2; }
+        addSwim(mat, uniforms);
+        const depth = new THREE.MeshDepthMaterial({ depthPacking: THREE.RGBADepthPacking });
+        addSwim(depth, uniforms);
+        o.material = mat;
+        o.customDepthMaterial = depth;
+        o.castShadow = true;
+        o.frustumCulled = false;        // the swim moves vertices outside the model's bounds
       });
-      model.scale.setScalar(CONFIG.koiSize);
+      model.scale.setScalar(CONFIG.koiSize * 0.5);   // the model is 2 units from snout to tail root
       const holder = new THREE.Group();
       holder.add(model);
       scene.add(holder);
-      const mixer = new THREE.AnimationMixer(model);
-      const action = mixer.clipAction(gltf.animations[0]);
-      action.time = phase * action.getClip().duration;
-      action.play();
-      return { holder, mixer, sign, phase, target: null, feedUntil: 0, wake: 0, heading: sign > 0 ? Math.PI / 2 : -Math.PI / 2 };
+      return { holder, uniforms, sign, phase, target: null, feedUntil: 0, wake: 0, heading: 0, turn: 0 };
     };
-    // sign +1: light koi in the dark lobe; sign -1: dark koi in the light lobe.
-    return [make('#ffffff', 1, 0), make(CONFIG.darkKoiTint, -1, 0.5)];
+    // sign +1: the white koi, in the black half; sign -1: the black koi, in the white half.
+    return [make(CONFIG.koiColors[0], 1, 0), make(CONFIG.koiColors[1], -1, 0.5)];
   }
 
-  const tmp = new THREE.Vector3();
+  const tmp = new THREE.Vector3(), UP = new THREE.Vector3(0, 1, 0);
   function updateKoi(fish, pivot, dt, t, water) {
     for (const f of fish) {
-      f.mixer.update(dt);
       const pos = f.holder.position;
       let goal;
       if (f.target && t < f.feedUntil) {
         goal = f.target;
       } else {
         f.target = null;
-        // Swim a slow loop around its dot, which itself turns with the symbol.
-        dotPosition(pivot, f.sign, tmp);
-        const a = t * 0.35 + f.phase * Math.PI * 2;
-        goal = tmp.add(new THREE.Vector3(Math.cos(a) * 0.55, 0, Math.sin(a) * 0.55));
+        // Chase a point just ahead of its dot: the two koi follow each other
+        // round the circle, head to tail, as the symbol turns.
+        goal = dotPosition(pivot, f.sign, tmp).applyAxisAngle(UP, Math.sign(CONFIG.yinYangTurnSpeed) * 0.45);
       }
       const delta = goal.clone().sub(pos).setY(0);
       const dist = delta.length();
+      let diff = 0;
       if (dist > 0.05) {
-        let diff = Math.atan2(delta.x, delta.z) - f.heading;
+        diff = Math.atan2(delta.x, delta.z) - f.heading;
         diff = Math.atan2(Math.sin(diff), Math.cos(diff));
         f.heading += diff * Math.min(1, dt * 2.2);
         const speed = (f.target ? 1.2 : 0.7) * Math.min(1, dist);
         pos.x += Math.sin(f.heading) * speed * dt;
         pos.z += Math.cos(f.heading) * speed * dt;
       }
-      pos.y = -0.38 + Math.sin(t * 1.3 + f.phase * 7) * 0.04;
+      // Bend the body into the turn, and beat faster when chasing food.
+      f.turn += (THREE.MathUtils.clamp(-diff * 1.5, -1, 1) - f.turn) * Math.min(1, dt * 3);
+      f.uniforms.turn.value = f.turn;
+      f.uniforms.time.value += dt * (f.target ? 1.8 : 1);
+      pos.y = -0.42 + Math.sin(t * 1.3 + f.phase * 7) * 0.04;
       f.holder.rotation.set(0, f.heading, Math.sin(t * 2 + f.phase * 9) * 0.03);
       f.wake -= dt;
       if (f.wake <= 0) { water.addRipple(pos.x, pos.z, 0.22); f.wake = 1.3; }
@@ -665,27 +979,11 @@
   }
 
   // -------------------------------------------------------------------------
-  // Falling maple leaves that land and drift on the water
+  // Cherry petals that fall, land and drift on the water
   // -------------------------------------------------------------------------
-  function leafGeometry() {
-    const s = new THREE.Shape();
-    for (let i = 0; i <= 10; i++) {
-      const a = (i / 10) * Math.PI * 1.6 - Math.PI * 0.3;
-      const r = i % 2 === 0 ? 1 : 0.45;
-      const x = Math.cos(a) * r, y = Math.sin(a) * r + 0.3;
-      if (i === 0) s.moveTo(x, y); else s.lineTo(x, y);
-    }
-    s.lineTo(0, -0.4);
-    const g = new THREE.ShapeGeometry(s);
-    const p = g.attributes.position;
-    for (let i = 0; i < p.count; i++) p.setZ(i, (p.getX(i) ** 2) * 0.25);
-    g.computeVertexNormals();
-    return g;
-  }
-
   function createLeaves(tree) {
-    const count = CONFIG.fallingLeaves;
-    const mesh = new THREE.InstancedMesh(leafGeometry(), new THREE.MeshStandardMaterial({ roughness: 0.7, side: THREE.DoubleSide }), count);
+    const count = CONFIG.fallingPetals;
+    const mesh = new THREE.InstancedMesh(singlePetalGeometry(), blossomMaterial, count);
     mesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
     mesh.castShadow = true;
     mesh.renderOrder = 3;
@@ -707,9 +1005,9 @@
       const l = { pos: new THREE.Vector3(), rot: new THREE.Euler(), spin: new THREE.Vector3(), fall: 0, phase: 0, floating: 0 };
       spawn(l, true);
       leaves.push(l);
-      mesh.setColorAt(i, color.set(CONFIG.leafColors[Math.floor(Math.random() * CONFIG.leafColors.length)]));
+      mesh.setColorAt(i, pickBlossom(color));
     }
-    const m = new THREE.Matrix4(), q = new THREE.Quaternion(), e = new THREE.Euler(), scale = new THREE.Vector3(0.11, 0.11, 0.11);
+    const m = new THREE.Matrix4(), q = new THREE.Quaternion(), e = new THREE.Euler(), scale = new THREE.Vector3(0.1, 0.1, 0.1);
     return {
       update(dt, t, wind) {
         for (let i = 0; i < count; i++) {
@@ -738,15 +1036,62 @@
   }
 
   // -------------------------------------------------------------------------
+  // White birds gliding in wide circles over the valley
+  // -------------------------------------------------------------------------
+  async function createBirds() {
+    let gltf;
+    try { gltf = await gltfLoader.loadAsync(CONFIG.birdModel); } catch (err) { console.warn('Birds did not load.', err); return []; }
+    const source = gltf.scene.children[0];
+    const span = new THREE.Box3().setFromObject(source).getSize(new THREE.Vector3());
+    // Flat white, like birds left as bare paper in an ink painting.
+    const material = new THREE.MeshBasicMaterial({ color: '#f4f4f4', side: THREE.DoubleSide });
+    const birds = [];
+    for (let i = 0; i < CONFIG.birds; i++) {
+      const bird = source.clone();
+      bird.traverse((o) => { if (o.isMesh) o.material = material; });
+      bird.scale.setScalar((2.0 + Math.random() * 0.6) / Math.max(span.x, span.z));
+      const mixer = new THREE.AnimationMixer(bird);
+      const action = mixer.clipAction(gltf.animations[0]);
+      action.timeScale = 0.5 + Math.random() * 0.2;
+      action.startAt(-Math.random()).play();
+      scene.add(bird);
+      birds.push({
+        bird, mixer,
+        cx: -8 + i * 3, cz: -22 - (i % 3) * 5,
+        radius: 12 + i * 2.5, height: 9 + (i % 3) * 2,
+        speed: (0.045 + Math.random() * 0.02) * (i % 2 ? 1 : -1),
+        angle: Math.random() * Math.PI * 2,
+      });
+    }
+    return birds;
+  }
+
+  function updateBirds(birds, dt, t) {
+    for (const b of birds) {
+      b.mixer.update(dt);
+      b.angle += b.speed * dt;
+      const x = b.cx + Math.cos(b.angle) * b.radius, z = b.cz + Math.sin(b.angle) * b.radius * 0.5;
+      const y = b.height + Math.sin(t * 0.3 + b.radius) * 0.8;
+      const ahead = b.angle + Math.sign(b.speed) * 0.05;
+      b.bird.position.set(x, y, z);
+      b.bird.lookAt(b.cx + Math.cos(ahead) * b.radius, y, b.cz + Math.sin(ahead) * b.radius * 0.5);
+      b.bird.rotateZ(-Math.sign(b.speed) * 0.2);     // bank into the turn
+    }
+  }
+
+  // -------------------------------------------------------------------------
   // Build everything
   // -------------------------------------------------------------------------
   createTerrain();
-  createRiver();
+  createPines(createPaths());
   const mist = createMist();
   const pond = createPond();
-  const [, , water, garden, fish] = await Promise.all([setupSky(), createMoon(), createWater(), createGarden(), createKoi(), createVillage()]);
+  const [, , water, garden, fish, , birds] = await Promise.all([
+    setupSky(), createMoon(), createWater(), createGarden(), createKoi(), createVillage(), createBirds(),
+  ]);
   const stars = createStars();
   const leaves = createLeaves(garden.tree);
+  makeMonochrome(scene);
   for (const f of fish) dotPosition(pond.pivot, f.sign, f.holder.position);
 
   // -------------------------------------------------------------------------
@@ -769,7 +1114,8 @@
     if (now - lastStir > 350 && pondPoint(e)) { water.addRipple(hit.x, hit.z, 0.35); lastStir = now; }
   });
 
-  const foodMat = new THREE.MeshStandardMaterial({ color: '#a8743e', roughness: 0.8 });
+  const foodMat = new THREE.MeshStandardMaterial({ color: '#bdbdbd', roughness: 0.8 });
+  foodMat.onBeforeCompile = MONO;
   const foodGeo = new THREE.SphereGeometry(0.05, 10, 8);
   const food = [];
   window.addEventListener('pointerdown', (e) => {
@@ -834,6 +1180,7 @@
     stars.rotation.y += dt * 0.002;
 
     updateKoi(fish, pond.pivot, dt, t, water);
+    updateBirds(birds, dt, t);
     for (let i = food.length - 1; i >= 0; i--) {
       const f = food[i];
       f.life -= dt;
