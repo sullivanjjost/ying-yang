@@ -23,7 +23,7 @@
 (async () => {
   const THREE = await import('three');
   const { GLTFLoader } = await import('three/addons/loaders/GLTFLoader.js');
-  const { mergeGeometries } = await import('three/addons/utils/BufferGeometryUtils.js');
+  const { mergeGeometries, mergeVertices } = await import('three/addons/utils/BufferGeometryUtils.js');
 
   // -------------------------------------------------------------------------
   // CONFIG
@@ -50,7 +50,7 @@
     koiSize: 1.15,
     koiColors: ['#f4f2ee', '#0a0a0a'],   // the koi in the black half, the koi in the white half
     birds: 6,
-    fallingPetals: 260,
+    fallingPetals: 140,
     // The only colour in the scene: cherry blossom pinks (and a little white).
     blossomColors: ['#f7c3d2', '#f4a6bf', '#fbd6e2', '#ec8aac', '#fff1f5'],
 
@@ -232,22 +232,56 @@
 
     const halo = new THREE.Sprite(new THREE.SpriteMaterial({
       fog: false, depthWrite: false, transparent: true,
+      // An eclipse corona: a bright rim, then uneven wispy streamers fading out.
+      map: canvasTexture(512, (g, s) => {
+        const c = s / 2, edge = s * 0.11;          // the moon's edge (the sprite is 150 wide, the moon 32)
+        g.filter = 'blur(3px)';
+        for (let i = 0; i < 220; i++) {
+          const a = Math.random() * Math.PI * 2;
+          const len = edge * (1.3 + Math.random() ** 2.5 * 2.6 * (1 + 0.6 * Math.sin(a * 2 + 0.8)));
+          const grad = g.createLinearGradient(c + Math.cos(a) * edge, c + Math.sin(a) * edge, c + Math.cos(a) * len, c + Math.sin(a) * len);
+          grad.addColorStop(0, `rgba(255,255,255,${0.12 + Math.random() * 0.2})`);
+          grad.addColorStop(1, 'rgba(255,255,255,0)');
+          g.strokeStyle = grad;
+          g.lineWidth = 2 + Math.random() * 7;
+          g.beginPath();
+          g.moveTo(c + Math.cos(a) * edge, c + Math.sin(a) * edge);
+          g.quadraticCurveTo(c + Math.cos(a + 0.05) * len * 0.6, c + Math.sin(a + 0.05) * len * 0.6, c + Math.cos(a + 0.08) * len, c + Math.sin(a + 0.08) * len);
+          g.stroke();
+        }
+        g.filter = 'blur(1.5px)';
+        const ring = g.createRadialGradient(c, c, edge * 0.96, c, c, edge * 1.45);
+        ring.addColorStop(0, 'rgba(255,255,255,0.95)');
+        ring.addColorStop(0.25, 'rgba(255,255,255,0.5)');
+        ring.addColorStop(1, 'rgba(255,255,255,0)');
+        g.fillStyle = ring;
+        g.beginPath();
+        g.arc(c, c, edge * 1.45, 0, Math.PI * 2);
+        g.arc(c, c, edge * 0.96, 0, Math.PI * 2, true);
+        g.fill();
+      }),
+    }));
+    halo.scale.setScalar(150);
+    halo.position.copy(moon.position).z += 17;
+    scene.add(halo);
+    skyParts.push(halo);
+
+    // Its light, faint in the haze all around.
+    const glow = new THREE.Sprite(new THREE.SpriteMaterial({
+      fog: false, depthWrite: false, transparent: true,
       map: canvasTexture(256, (g, s) => {
         const grad = g.createRadialGradient(s / 2, s / 2, 0, s / 2, s / 2, s / 2);
-        grad.addColorStop(0, 'rgba(255,255,255,0)');
-        grad.addColorStop(0.395, 'rgba(255,255,255,0)');
-        grad.addColorStop(0.41, 'rgba(255,255,255,0.95)');
-        grad.addColorStop(0.47, 'rgba(255,255,255,0.45)');
-        grad.addColorStop(0.65, 'rgba(255,255,255,0.12)');
+        grad.addColorStop(0, 'rgba(255,255,255,0.16)');
         grad.addColorStop(1, 'rgba(255,255,255,0)');
         g.fillStyle = grad;
         g.fillRect(0, 0, s, s);
       }),
     }));
-    halo.scale.setScalar(80);
-    halo.position.copy(moon.position).z += 17;
-    scene.add(halo);
-    skyParts.push(halo);
+    glow.scale.setScalar(460);
+    glow.position.copy(moon.position).z += 20;
+    glow.renderOrder = -1;
+    scene.add(glow);
+    skyParts.push(glow);
   }
 
   function createStars() {
@@ -280,20 +314,19 @@
     { x: 60, z: -96, r: 26, h: 14 },
   ];
 
-  // The village: [model, x, z, turn]. Each house sits on a small levelled pad,
-  // and stone paths join the houses to each other and to the garden.
+  // The village: [model, x, z, turn, size]. Each house sits on a small levelled
+  // pad, facing its own way, and stone paths join them to each other and to the garden.
   const VILLAGE = [
     // Left hill
-    ['houseLong', -20, -37, 0.15], ['houseSmall', -30, -40, 0.35], ['houseTall', -14, -46, -0.2],
-    ['houseSmall', -33, -50, 0.5], ['houseLong', -23, -55, 0.05], ['pagoda', -28, -64, 0.2],
-    ['houseTall', -39, -60, 0.4],
+    ['houseLong', -20, -37, 0.5, 1], ['houseSmall', -30, -41, -0.6, 0.85], ['houseTall', -14, -47, 0.9, 0.95],
+    ['houseLong', -24, -55, -0.3, 0.85], ['pagoda', -29, -65, 0.2, 0.9], ['houseTall', -39, -59, 1.2, 0.8],
     // Valley floor between the hills
-    ['houseSmall', -4, -42, 0.05], ['courtyard', 4, -55, -0.1],
+    ['houseSmall', -4, -42, -0.35, 0.9], ['courtyard', 4, -56, 0.25, 1],
     // Right hill
-    ['houseSmall', 15, -38, -0.3], ['houseTall', 24, -45, -0.25], ['houseLong', 34, -50, -0.4],
-    ['houseSmall', 21, -58, -0.1], ['houseSmall', 38, -62, -0.5], ['pagoda', 29, -68, -0.2],
-    // Further up the valley
-    ['houseLong', -50, -78, 0.25], ['houseSmall', 50, -84, -0.3],
+    ['houseSmall', 15, -38, 0.7, 0.9], ['houseTall', 24, -46, -0.9, 1], ['houseLong', 33, -52, 0.4, 0.85],
+    ['pagoda', 29, -68, -0.2, 0.85],
+    // Further up the valley, smaller and fading into the mist
+    ['houseSmall', 50, -86, 1.0, 0.7], ['houseLong', -52, -80, -0.7, 0.7],
   ];
   const padRadius = (name) => (name === 'courtyard' ? 7.5 : 4.2);
 
@@ -380,7 +413,7 @@
     }
 
     const pos = [], col = [], idx = [];
-    const halfWidth = 0.55;
+    const halfWidth = (x, z) => 0.4 + noise(x * 0.7, z * 0.7) * 0.3;   // uneven edges
     links.forEach(([a, b], k) => {
       // A gentle bend in each path.
       const len = Math.hypot(b.x - a.x, b.z - a.z);
@@ -394,9 +427,10 @@
       for (let i = 0; i <= steps; i++) {
         const p = curve.getPoint(i / steps), t = curve.getTangent(i / steps);
         for (const side of [-1, 1]) {
-          const x = p.x - t.y * halfWidth * side, z = p.y + t.x * halfWidth * side;
-          pos.push(x, terrainHeight(x, z) + 0.1, z);
-          const g = 0.3 + (noise(x * 3, z * 3) - 0.5) * 0.1;   // pale, worn flagstones
+          const w = halfWidth(p.x + side, p.y);
+          const x = p.x - t.y * w * side, z = p.y + t.x * w * side;
+          pos.push(x, terrainHeight(x, z) + 0.06, z);
+          const g = 0.13 + (noise(x * 3, z * 3) - 0.5) * 0.06 + (noise(x * 11, z * 11) - 0.5) * 0.04;   // grey gravel
           col.push(g, g, g);
         }
         if (i) { const v = first + i * 2; idx.push(v - 2, v, v - 1, v - 1, v, v + 1); }
@@ -419,26 +453,39 @@
   // Dark pines dotted over the hills, like dabs of ink. They keep clear of the
   // garden, the houses and the paths.
   function createPines(links) {
-    const parts = [new THREE.CylinderGeometry(0.12, 0.18, 1.2, 6).translate(0, 0.6, 0)];
-    for (const [y, r, h] of [[1.0, 1.3, 1.8], [1.9, 1.0, 1.6], [2.7, 0.65, 1.4]]) parts.push(new THREE.ConeGeometry(r, h, 7).translate(0, y + h / 2, 0));
+    // Five drooping, ragged tiers of needles on a thin trunk.
+    const parts = [new THREE.CylinderGeometry(0.08, 0.15, 1.4, 6).translate(0, 0.7, 0)];
+    for (const [y, r, h] of [[0.8, 1.35, 1.2], [1.5, 1.15, 1.1], [2.15, 0.92, 1.0], [2.75, 0.68, 0.9], [3.3, 0.42, 0.85]]) {
+      const cone = new THREE.ConeGeometry(r, h, 12, 2, true).translate(0, y + h / 2, 0);
+      const cp = cone.attributes.position;
+      for (let k = 0; k < cp.count; k++) {
+        const x = cp.getX(k), z = cp.getZ(k), yy = cp.getY(k);
+        const rough = 0.75 + hash(Math.round(x * 50), Math.round(z * 50) + Math.round(yy * 50)) * 0.5;
+        cp.setX(k, x * rough);
+        cp.setZ(k, z * rough);
+        if (yy < y + 0.05) cp.setY(k, yy - Math.hypot(x, z) * 0.18 * rough);   // the tips droop
+      }
+      parts.push(cone);
+    }
     const geo = mergeGeometries(parts.map((g) => g.toNonIndexed()));
     geo.computeVertexNormals();
     const near = (x, z) => {
       if (Math.hypot(x * 0.8, z) < 24) return true;
-      if (PADS.some((p) => Math.hypot(x - p.x, z - p.z) < p.r + 1.5)) return true;
+      if (PADS.some((p) => Math.hypot(x - p.x, z - p.z) < p.r + 0.6)) return true;
       return links.some(([a, b]) => {
         const dx = b.x - a.x, dz = b.z - a.z, t = Math.max(0, Math.min(1, ((x - a.x) * dx + (z - a.z) * dz) / (dx * dx + dz * dz)));
         return Math.hypot(x - a.x - dx * t, z - a.z - dz * t) < 3.5;
       });
     };
-    const count = 220, pines = new THREE.InstancedMesh(geo, new THREE.MeshStandardMaterial({ color: '#2a2a2a', roughness: 1, flatShading: true }), count);
+    const count = 220, pines = new THREE.InstancedMesh(geo, new THREE.MeshStandardMaterial({ color: '#2a2a2a', roughness: 1, side: THREE.DoubleSide }), count);
     const m = new THREE.Matrix4(), q = new THREE.Quaternion(), sc = new THREE.Vector3(), p = new THREE.Vector3(), c = new THREE.Color();
     let n = 0;
     for (let tries = 0; n < count && tries < 6000; tries++) {
       const x = (Math.random() - 0.5) * 170, z = -22 - Math.random() * 110;
       if (near(x, z)) continue;
-      // Pines grow in groves: keep a spot only where the noise says "wood".
-      if (noise(x * 0.06 + 3, z * 0.06) < 0.5) continue;
+      // Pines grow in groves (and some next to houses, half hiding them).
+      const byHouse = PADS.some((p) => Math.hypot(x - p.x, z - p.z) < p.r + 4);
+      if (noise(x * 0.06 + 3, z * 0.06) < (byHouse ? 0.3 : 0.5)) continue;
       const k = 0.7 + Math.random() * 0.8;
       p.set(x, terrainHeight(x, z) - 0.2, z);
       pines.setMatrixAt(n, m.compose(p, q.setFromAxisAngle(new THREE.Vector3(0, 1, 0), Math.random() * 6), sc.set(k, k * (0.9 + Math.random() * 0.5), k)));
@@ -446,6 +493,36 @@
     }
     pines.count = n;
     scene.add(pines);
+  }
+
+  // Mountain ridges in layers, each further one paler, like ink washes.
+  function createRidges() {
+    for (const [z, tone, peak, seed] of [[-400, 0.26, 52, 3], [-330, 0.2, 42, 9], [-260, 0.14, 32, 17]]) {
+      const tex = canvasTexture(1024, (g, size) => {
+        g.clearRect(0, 0, size, size);
+        g.beginPath();
+        g.moveTo(0, size);
+        for (let i = 0; i <= 256; i++) {
+          const x = i / 256;
+          const h = ridged(x * 9 + seed, seed) * 0.75 + fbm(x * 20 + seed, seed * 2) * 0.25;
+          g.lineTo(x * size, size - h * size * 0.92);
+        }
+        g.lineTo(size, size);
+        g.closePath();
+        const grad = g.createLinearGradient(0, 0, 0, size);
+        const top = Math.round(tone * 255 + 30), bottom = Math.round(tone * 255 + 55);
+        grad.addColorStop(0, `rgb(${top},${top},${top})`);
+        grad.addColorStop(1, `rgb(${bottom},${bottom},${bottom})`);   // mist pooling at the foot
+        g.fillStyle = grad;
+        g.fill();
+      });
+      const w = -z * 3.2, h = peak + 30;
+      const ridge = new THREE.Mesh(new THREE.PlaneGeometry(w, h), new THREE.MeshBasicMaterial({
+        map: tex, transparent: true, fog: false, depthWrite: true, alphaTest: 0.05,
+      }));
+      ridge.position.set(0, FLOOR - 30 + h / 2, z);
+      scene.add(ridge);
+    }
   }
 
   // Soft drifting mist banks between the hills.
@@ -463,12 +540,15 @@
     });
     tex.wrapS = THREE.RepeatWrapping;
     const banks = [];
-    for (const [z, y, op, w] of [[-74, FLOOR + 4, 0.45, 300], [-110, FLOOR + 9, 0.6, 440], [-165, FLOOR + 18, 0.75, 600]]) {
+    for (const [z, y, op, w, h] of [
+      [-44, FLOOR + 1.2, 0.32, 200, 7], [-62, FLOOR + 2, 0.4, 260, 9], [-76, FLOOR + 3, 0.45, 300, 14],
+      [-110, FLOOR + 9, 0.6, 440, 30], [-165, FLOOR + 18, 0.75, 600, 44],
+    ]) {
       const t = tex.clone();
       t.repeat.set(w / 160, 1);
       t.offset.x = Math.random();
       const m = new THREE.Mesh(
-        new THREE.PlaneGeometry(w, 24 + -z * 0.12),
+        new THREE.PlaneGeometry(w, h),
         new THREE.MeshBasicMaterial({ map: t, color: '#c8c8c8', transparent: true, opacity: op, depthWrite: false }),
       );
       m.position.set(0, y, z);
@@ -489,15 +569,16 @@
       const root = prepare(models[n].scene, { shadows: false, shade: n === 'courtyard' ? 0.35 : 0.42 });
       if (n !== 'courtyard') root.scale.setScalar(0.8);
       root.traverse((o) => {
-        if (o.isMesh && o.material.name === 'window_glow') o.material.emissiveIntensity = 2.2;
+        if (o.isMesh && o.material.name === 'window_glow') o.material.emissiveIntensity = 0.8;   // soft paper screens
       });
       templates[n] = n === 'courtyard' ? fit(root, { width: 11 }) : root;
     }
 
-    for (const [n, x, z, turn] of VILLAGE) {
+    for (const [n, x, z, turn, size] of VILLAGE) {
       const b = templates[n].clone();
       b.position.set(x, terrainHeight(x, z) - 0.15, z);   // on its levelled pad
       b.rotation.y = turn;
+      b.scale.multiplyScalar(size);
       scene.add(b);
     }
 
@@ -797,8 +878,8 @@
     // Roots gripping the ground.
     for (let i = 0; i < 7; i++) {
       const a = (i / 7) * Math.PI * 2 + rand() * 0.5;
-      const end = new THREE.Vector3(Math.cos(a) * (1.4 + rand()), -0.3, Math.sin(a) * (1.2 + rand() * 0.6));
-      branches.push(taperedTube(new THREE.CatmullRomCurve3([new THREE.Vector3(0.2, 0.8, 0), new THREE.Vector3(end.x * 0.45, 0.55, end.z * 0.45), end]), 0.22, 0.04, 14, 7));
+      const end = new THREE.Vector3(Math.cos(a) * (1.5 + rand()), -0.6, Math.sin(a) * (1.3 + rand() * 0.6));
+      branches.push(taperedTube(new THREE.CatmullRomCurve3([new THREE.Vector3(0.2, 0.8, 0), new THREE.Vector3(end.x * 0.4, 0.2, end.z * 0.4), end]), 0.26, 0.05, 14, 7));
     }
 
     // Dark, ink-black bark with a rough grain.
@@ -876,6 +957,113 @@
     scene.add(grass);
   }
 
+  // Moss under the tree, stepping stones to the village path, shrubs on the
+  // lawn's edge, irises at the water and dark waxy lily pads.
+  function createGardenDetails(R, tree) {
+    const soft = (inner, outer) => canvasTexture(128, (g, size) => {
+      const grad = g.createRadialGradient(size / 2, size / 2, 0, size / 2, size / 2, size / 2);
+      grad.addColorStop(inner, 'rgba(255,255,255,1)');
+      grad.addColorStop(outer, 'rgba(255,255,255,0)');
+      g.fillStyle = grad;
+      g.fillRect(0, 0, size, size);
+    });
+    const moss = new THREE.Mesh(new THREE.CircleGeometry(2.6, 32), new THREE.MeshStandardMaterial({
+      color: '#0d0d0d', roughness: 1, transparent: true, alphaMap: soft(0.3, 1), depthWrite: false,
+    }));
+    moss.rotation.x = -Math.PI / 2;
+    moss.position.set(tree.position.x, 0.045, tree.position.z);
+    moss.receiveShadow = true;
+    scene.add(moss);
+
+    // Stepping stones from the rim to the path down to the village.
+    const stoneGeo = new THREE.CylinderGeometry(1, 1.05, 0.12, 9);
+    const sp = stoneGeo.attributes.position;
+    for (let k = 0; k < sp.count; k++) {
+      const r = 0.8 + hash(Math.round(sp.getX(k) * 9), Math.round(sp.getZ(k) * 9)) * 0.3;
+      sp.setX(k, sp.getX(k) * r); sp.setZ(k, sp.getZ(k) * r * 0.8);
+    }
+    stoneGeo.computeVertexNormals();
+    const stoneMat = new THREE.MeshStandardMaterial({ color: '#4a4a4a', roughness: 0.9 });
+    for (let z = -R - 1.1, i = 0; z > -18.5; z -= 1.05, i++) {
+      const st = new THREE.Mesh(stoneGeo, stoneMat);
+      const x = Math.sin(i * 1.7) * 0.35;
+      st.position.set(x, terrainHeight(x, z) + 0.02, z);
+      st.rotation.y = i * 1.3;
+      st.scale.setScalar(0.36 + hash(i, 3) * 0.1);
+      st.receiveShadow = true;
+      scene.add(st);
+    }
+
+    // Round shrubs, clipped like a Japanese garden, dotted around the lawn's edge.
+    const bushGeo = mergeVertices(new THREE.IcosahedronGeometry(1, 4));
+    const bp = bushGeo.attributes.position, v = new THREE.Vector3();
+    for (let k = 0; k < bp.count; k++) {
+      v.fromBufferAttribute(bp, k);
+      v.multiplyScalar(0.88 + noise(v.x * 4 + 5, v.z * 4 + v.y * 3) * 0.18 + noise(v.x * 14, v.z * 14 + v.y * 9) * 0.06);
+      bp.setXYZ(k, v.x, v.y * 0.65, v.z);
+    }
+    bushGeo.computeVertexNormals();
+    const bushes = new THREE.InstancedMesh(bushGeo, new THREE.MeshStandardMaterial({ color: '#ffffff', roughness: 0.95 }), 40);
+    const m = new THREE.Matrix4(), q = new THREE.Quaternion(), sc = new THREE.Vector3(), p = new THREE.Vector3(), c = new THREE.Color();
+    let n = 0;
+    for (let tries = 0; n < 40 && tries < 3000; tries++) {
+      const a = Math.random() * Math.PI * 2, d = 13 + Math.random() * 10;
+      const x = Math.cos(a) * d * 1.2, z = Math.sin(a) * d;
+      if (z > 6 || Math.abs(x) < 3 || terrainHeight(x, z) < -0.5) continue;
+      if (noise(x * 0.3, z * 0.3) < 0.45) continue;            // in loose groups, not a hedge
+      const k = 0.35 + Math.random() * 0.45;
+      p.set(x, terrainHeight(x, z) + k * 0.2, z);
+      bushes.setMatrixAt(n, m.compose(p, q.setFromAxisAngle(new THREE.Vector3(0, 1, 0), Math.random() * 6), sc.set(k * 1.2, k, k)));
+      bushes.setColorAt(n++, c.setScalar(0.04 + Math.random() * 0.05));
+    }
+    bushes.count = n;
+    bushes.castShadow = bushes.receiveShadow = true;
+    scene.add(bushes);
+
+    // Irises: tall sword leaves in clumps at the back of the pond.
+    const leaves = [];
+    for (let i = 0; i < 9; i++) {
+      const h = 0.7 + Math.random() * 0.5;
+      const g = new THREE.PlaneGeometry(0.07, h, 1, 4);
+      const lp = g.attributes.position;
+      for (let k = 0; k < lp.count; k++) {
+        const t = (lp.getY(k) + h / 2) / h;
+        lp.setX(k, lp.getX(k) * (1 - t * 0.8));
+        lp.setZ(k, t * t * 0.15);
+      }
+      g.translate(0, h / 2, 0);
+      g.rotateY(Math.random() * Math.PI * 2);
+      g.rotateZ((Math.random() - 0.5) * 0.4);
+      leaves.push(g);
+    }
+    const irisGeo = mergeGeometries(leaves);
+    const irisMat = new THREE.MeshStandardMaterial({ color: '#1a1a1a', roughness: 0.8, side: THREE.DoubleSide });
+    for (const a of [3.45, 3.7, 4.3, 4.55, 5.0, 5.9, 6.15, 0.05]) {
+      const iris = new THREE.Mesh(irisGeo, irisMat);
+      iris.position.set(Math.cos(a) * (R + 0.65), 0, Math.sin(a) * (R + 0.65));
+      iris.rotation.y = a * 5;
+      iris.scale.setScalar(0.8 + hash(a * 10, 1) * 0.5);
+      iris.castShadow = true;
+      scene.add(iris);
+    }
+
+    // Lily pads in clusters: dark, waxy, each with its notch.
+    const padGeo = new THREE.CircleGeometry(1, 28, 0.25, Math.PI * 2 - 0.5).rotateX(-Math.PI / 2);
+    const padMat = new THREE.MeshPhysicalMaterial({ color: '#1e1e1e', roughness: 0.3, clearcoat: 0.8, side: THREE.DoubleSide });
+    for (const [a, count] of [[2.6, 4], [0.4, 3], [4.4, 5]]) {
+      for (let i = 0; i < count; i++) {
+        const pad = new THREE.Mesh(padGeo, padMat);
+        const ang = a + (i - count / 2) * 0.1, d = R - 0.7 - hash(a, i) * 0.8;
+        pad.position.set(Math.cos(ang) * d, 0.012 + i * 0.001, Math.sin(ang) * d);
+        pad.rotation.y = hash(i, a) * 6.28;
+        pad.scale.setScalar(0.18 + hash(a + i, 7) * 0.22);
+        pad.renderOrder = 3;
+        pad.receiveShadow = true;
+        scene.add(pad);
+      }
+    }
+  }
+
   // -------------------------------------------------------------------------
   // Garden: cherry tree, rocks, ferns, lilies
   // -------------------------------------------------------------------------
@@ -905,19 +1093,21 @@
       }
     }
     createGrass(R);
+    createGardenDetails(R, tree);
 
     const ferns = fit(prepare(fern.scene, { shade: 0.7 }), { width: 2.4 });
     for (const [a, s] of [[2.3, 1], [2.9, 0.8], [3.5, 0.9], [4.2, 1.1], [4.9, 0.8], [0.9, 0.8], [1.5, 1], [5.6, 0.9], [6.1, 0.7]]) {
       const f = ferns.clone();
       f.position.set(Math.cos(a) * (R + 2.4), 0, Math.sin(a) * (R + 2.4));
-      f.rotation.y = a * 3;
-      f.scale.setScalar(s);
+      f.rotation.y = a * 3 + hash(a, 2) * 2;
+      f.scale.set(s * (0.7 + hash(a, 5) * 0.6), s * (0.6 + hash(a, 9) * 0.8), s * (0.7 + hash(a, 5) * 0.6));
+      f.position.y = -0.05;
       scene.add(f);
     }
 
     // Lilies stay near the rim so the symbol stays clear.
     const lilies = [];
-    const lilyModel = fit(prepare(lily.scene), { width: 1.2 });
+    const lilyModel = fit(prepare(lily.scene, { shade: 0.55 }), { width: 1.2 });
     for (const [a, s] of [[2.6, 1], [0.4, 0.85], [4.4, 0.8]]) {
       const l = lilyModel.clone();
       l.position.set(Math.cos(a) * (R - 0.9), -0.12, Math.sin(a) * (R - 0.9));
@@ -1000,7 +1190,7 @@
           sheen: dark ? 0.3 : 0.6, sheenColor: '#ffffff',
           emissive: dark || name === 'koi_eye' ? '#000000' : '#4a4a4a',   // porcelain glows faintly
           side: name === 'koi_fin' ? THREE.DoubleSide : THREE.FrontSide,
-          transparent: name === 'koi_fin', opacity: name === 'koi_fin' ? 0.92 : 1,
+          transparent: name === 'koi_fin', opacity: name === 'koi_fin' ? 0.72 : 1,
         });
         if (name === 'koi_body') { mat.bumpMap = scales; mat.bumpScale = 1.2; }
         addSwim(mat, uniforms);
@@ -1073,7 +1263,7 @@
     const spawn = (l, anywhere) => {
       l.pos.set(center.x + (Math.random() - 0.5) * size.x * 0.8, crown.min.y + size.y * (0.45 + Math.random() * 0.5), center.z + (Math.random() - 0.5) * size.z * 0.8);
       if (anywhere) l.pos.y *= Math.random();
-      l.fall = 0.3 + Math.random() * 0.3;
+      l.fall = 0.16 + Math.random() * 0.16;
       l.rot.set(Math.random() * 6, Math.random() * 6, Math.random() * 6);
       l.spin.set(Math.random() - 0.5, Math.random() - 0.5, Math.random() - 0.5).multiplyScalar(3);
       l.phase = Math.random() * 100;
@@ -1096,7 +1286,7 @@
             l.pos.y = floor;
             l.floating += dt;
             if (onPond) { l.pos.x += (-l.pos.z * 0.02 + wind.x * 0.05) * dt; l.pos.z += l.pos.x * 0.02 * dt; }
-            if (l.floating > (onPond ? 14 : 6)) spawn(l, false);
+            if (l.floating > (onPond ? 40 : 30)) spawn(l, false);    // petals gather and linger
             e.set(-Math.PI / 2, 0, l.rot.z);
           } else {
             const flutter = Math.sin(t * 2.1 + l.phase);
@@ -1122,21 +1312,21 @@
     const source = gltf.scene.children[0];
     const span = new THREE.Box3().setFromObject(source).getSize(new THREE.Vector3());
     // Flat white, like birds left as bare paper in an ink painting.
-    const material = new THREE.MeshBasicMaterial({ color: '#f4f4f4', side: THREE.DoubleSide });
+    const material = new THREE.MeshBasicMaterial({ color: '#f0f0f0', side: THREE.DoubleSide, transparent: true, opacity: 0.85 });
     const birds = [];
     for (let i = 0; i < CONFIG.birds; i++) {
       const bird = source.clone();
       bird.traverse((o) => { if (o.isMesh) o.material = material; });
-      bird.scale.setScalar((2.0 + Math.random() * 0.6) / Math.max(span.x, span.z));
+      bird.scale.setScalar((1.3 + Math.random() * 0.4) / Math.max(span.x, span.z));
       const mixer = new THREE.AnimationMixer(bird);
       const action = mixer.clipAction(gltf.animations[0]);
-      action.timeScale = 0.5 + Math.random() * 0.2;
+      action.timeScale = 0.32 + Math.random() * 0.12;   // slow, gentle wingbeats
       action.startAt(-Math.random()).play();
       scene.add(bird);
       birds.push({
         bird, mixer,
-        cx: -8 + i * 3, cz: -22 - (i % 3) * 5,
-        radius: 12 + i * 2.5, height: 9 + (i % 3) * 2,
+        cx: -10 + i * 4, cz: -34 - (i % 3) * 8,
+        radius: 14 + i * 3, height: 12 + (i % 3) * 2.5,
         speed: (0.045 + Math.random() * 0.02) * (i % 2 ? 1 : -1),
         angle: Math.random() * Math.PI * 2,
       });
@@ -1162,6 +1352,7 @@
   // -------------------------------------------------------------------------
   createTerrain();
   createPines(createPaths());
+  createRidges();
   const mist = createMist();
   const pond = createPond();
   const [, , water, garden, fish, , birds] = await Promise.all([

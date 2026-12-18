@@ -141,13 +141,15 @@ def fin(name, mat, roots, direction, length, flow, strands=36, segs=18, pleat=0.
         nxt, prv = roots(min(1, t + 0.01)), roots(max(0, t - 0.01))
         along = norm((nxt[0] - prv[0], nxt[1] - prv[1], nxt[2] - prv[2]))
         side = norm(cross(d, along))      # the fin's surface normal
-        L = length(t) * (1 + 0.14 * (rnd.random() - 0.5)) * (0.92 if i % 3 == 1 else 1.0)
+        # A soft, gently scalloped trailing edge rather than comb teeth.
+        L = length(t) * (1 + 0.07 * math.sin(t * 17 + 1.3) + 0.04 * math.sin(t * 43))
         for j in range(segs + 1):
             u = j / segs
             p = add(root, d, L * u)
             p = add(p, flow(t) if callable(flow) else flow, (u * u) * L)
-            # Pleats: neighbouring strands alternate in and out, finer near the root.
-            p = add(p, side, (pleat if i % 2 else -pleat) * min(1, u * 3))
+            # Soft folds in the membrane, plus faint fin rays.
+            fold = math.sin(t * math.pi * 7) * pleat * 2.2 + (0.0025 if i % 2 else -0.0025)
+            p = add(p, side, fold * min(1, u * 3))
             # Slow waves through the fin.
             p = add(p, side, math.sin(u * math.pi * 2.2 + t * 5.0) * wave * u)
             verts.append(p)
@@ -157,7 +159,7 @@ def fin(name, mat, roots, direction, length, flow, strands=36, segs=18, pleat=0.
             a = i * w + j
             faces.append((a, a + 1, a + w + 1, a + w))
     return mesh_from(name, verts, faces, mat, None, [
-        ("SOLIDIFY", {"thickness": 0.012, "offset": 0}),
+        ("SOLIDIFY", {"thickness": 0.006, "offset": 0}),
         ("SUBSURF", {"levels": 1, "render_levels": 1}),
     ])
 
