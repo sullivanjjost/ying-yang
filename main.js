@@ -33,13 +33,9 @@
     assets: {
       koi: 'assets/koi_sculpt.glb',   // built by tools/build_koi.py
       lily: 'assets/lily.glb',
-      boulders: 'assets/boulders.glb',
+      rocks: 'assets/rocks.glb',          // six photo-scanned mossy rocks (Poly Haven)
       fern: 'assets/fern.glb',
-      courtyard: 'assets/courtyard.glb',
-      houseSmall: 'assets/house_small.glb',
-      houseLong: 'assets/house_long.glb',
-      houseTall: 'assets/house_tall.glb',
-      pagoda: 'assets/pagoda.glb',
+      village: 'assets/village.glb',      // 14 different buildings, made by tools/build_village.py
     },
     moonTexture: 'assets/moon.jpg',
     waterNormals: 'assets/water_normals.jpg',
@@ -77,6 +73,8 @@
 
   const camera = new THREE.PerspectiveCamera(42, window.innerWidth / window.innerHeight, 0.1, 700);
   const CAM_HOME = new THREE.Vector3(0, 6.8, 16.8);
+  // For close-up checks only: ?cam=x,y,z,targetX,targetY,targetZ
+  const DEBUG_CAM = new URLSearchParams(location.search).get('cam')?.split(',').map(Number);
   const LOOK_AT = new THREE.Vector3(0, 2.2, -9);
 
   // -------------------------------------------------------------------------
@@ -134,6 +132,72 @@
     return holder;
   }
 
+  // Photo-scanned surfaces (Poly Haven, CC0), stored as greyscale with their
+  // average brightness set to the middle, so they add texture without changing
+  // how light or dark a material is. They are projected from three sides
+  // ("triplanar"), so they wrap any shape without UV maps, and a second, much
+  // larger sample of the same photo breaks up any visible repeat. The photo
+  // also varies the shine. (No bump: at wallpaper distance it is finer than a
+  // pixel and only sparkles.)
+  const SURFACES = ['plaster', 'wood', 'cliff', 'rock', 'ground', 'gravel', 'bark'];
+  const TEX = {};
+  async function loadSurfaces(renderer) {
+    const aniso = Math.min(8, renderer.capabilities.getMaxAnisotropy());
+    await Promise.all(SURFACES.map(async (n) => {
+      const t = await loadTexture(`assets/tex/${n}.jpg`);
+      if (!t) return;
+      t.wrapS = t.wrapT = THREE.RepeatWrapping;
+      t.anisotropy = aniso;
+      TEX[n] = t;
+    }));
+  }
+  function triplanar(material, name, { scale = 1, space = 'world', strength = 1, macro = 0.5 } = {}) {
+    const tex = TEX[name];
+    if (!tex) return material;
+    const uniforms = {
+      triMap: { value: tex }, triScale: { value: 1 / scale },       triStrength: { value: strength }, triMacro: { value: macro },
+    };
+    material.defines = { ...(material.defines || {}), TRI_OBJECT: space === 'object' ? 1 : 0 };
+    const before = material.onBeforeCompile;
+    material.onBeforeCompile = (shader, r) => {
+      before.call(material, shader, r);
+      Object.assign(shader.uniforms, uniforms);
+      shader.vertexShader = shader.vertexShader
+        .replace('#include <common>', '#include <common>\nvarying vec3 vTriPos;\nvarying vec3 vTriNrm;')
+        .replace('#include <worldpos_vertex>', `#include <worldpos_vertex>
+          #if TRI_OBJECT
+            vTriPos = position; vTriNrm = normal;
+          #else
+            mat4 triM = modelMatrix;
+            #ifdef USE_INSTANCING
+              triM = modelMatrix * instanceMatrix;
+            #endif
+            vTriPos = (triM * vec4(transformed, 1.0)).xyz;
+            vTriNrm = normalize(mat3(triM) * objectNormal);
+          #endif`);
+      shader.fragmentShader = shader.fragmentShader
+        .replace('#include <common>', `#include <common>
+          uniform sampler2D triMap; uniform float triScale, triStrength, triMacro;
+          varying vec3 vTriPos; varying vec3 vTriNrm;
+          float triSample(vec3 p, vec3 w) {
+            return texture2D(triMap, p.zy).r * w.x + texture2D(triMap, p.xz).r * w.y + texture2D(triMap, p.xy).r * w.z;
+          }`)
+        .replace('#include <map_fragment>', `#include <map_fragment>
+          vec3 triW = pow(abs(normalize(vTriNrm)), vec3(4.0));
+          triW /= triW.x + triW.y + triW.z;
+          vec3 triP = vTriPos * triScale;
+          float triH = triSample(triP, triW);
+          float triBig = triSample(triP * 0.113 + 0.37, triW);
+          float triV = pow(triH, 2.2) * 4.6 * mix(1.0, pow(triBig, 2.2) * 4.6, triMacro);
+          diffuseColor.rgb *= mix(1.0, triV, triStrength);`)
+        .replace('#include <roughnessmap_fragment>', `#include <roughnessmap_fragment>
+          roughnessFactor = clamp(roughnessFactor * (1.3 - triH * 0.6), 0.04, 1.0);`);
+    };
+    material.customProgramCacheKey = () => 'tri' + material.defines.TRI_OBJECT;
+    material.needsUpdate = true;
+    return material;
+  }
+
   // Black, white and grey: every material is turned to greyscale as it is drawn,
   // except the ones marked keepColor (the cherry blossoms).
   const MONO = (shader) => {
@@ -145,7 +209,9 @@
       for (const m of [].concat(o.material || [])) {
         if (m.userData.keepColor || m.userData.mono) continue;
         const before = m.onBeforeCompile;      // keep any other change (the koi's swimming)
+        const key = m.customProgramCacheKey();
         m.onBeforeCompile = (shader, r) => { before.call(m, shader, r); MONO(shader); };
+        m.customProgramCacheKey = () => key + '|mono';
         m.userData.mono = true;
         m.needsUpdate = true;
       }
@@ -314,21 +380,26 @@
     { x: 60, z: -96, r: 26, h: 14 },
   ];
 
-  // The village: [model, x, z, turn, size]. Each house sits on a small levelled
-  // pad, facing its own way, and stone paths join them to each other and to the garden.
+  // The village: [x, z, turn, size, pad radius], one line per building, in the
+  // order tools/build_village.py makes them. Every building is different. Each
+  // sits on its own levelled pad, and stone paths join them to each other and to the garden.
   const VILLAGE = [
-    // Left hill
-    ['houseLong', -20, -37, 0.5, 1], ['houseSmall', -30, -41, -0.6, 0.85], ['houseTall', -14, -47, 0.9, 0.95],
-    ['houseLong', -24, -55, -0.3, 0.85], ['pagoda', -29, -65, 0.2, 0.9], ['houseTall', -39, -59, 1.2, 0.8],
-    // Valley floor between the hills
-    ['houseSmall', -4, -42, -0.35, 0.9], ['courtyard', 4, -56, 0.25, 1],
-    // Right hill
-    ['houseSmall', 15, -38, 0.7, 0.9], ['houseTall', 24, -46, -0.9, 1], ['houseLong', 33, -52, 0.4, 0.85],
-    ['pagoda', 29, -68, -0.2, 0.85],
-    // Further up the valley, smaller and fading into the mist
-    ['houseSmall', 50, -86, 1.0, 0.7], ['houseLong', -52, -80, -0.7, 0.7],
+    [-20, -37, 0.35, 1, 5.4],    // two-storey merchant house with a balcony
+    [-31, -42, -0.5, 1, 5.6],    // thatched farmhouse with a woodshed
+    [-13, -48, 0.6, 1, 4.8],     // tall Huizhou house with stepped white firewalls
+    [-25, -56, -0.25, 0.95, 6.6],// L-shaped longhouse with a walled yard
+    [-29, -67, 0.2, 1, 4.2],     // seven-tier octagonal pagoda
+    [-40, -59, 0.9, 0.9, 4.4],   // drum tower on a stone base
+    [-4, -42, -0.3, 1, 3.8],     // open hexagonal pavilion
+    [4, -57, 0.15, 1, 6.4],      // courtyard compound
+    [15, -38, 0.55, 1, 5.6],     // stilt house
+    [25, -47, -0.45, 1, 6.2],    // temple hall
+    [35, -55, 0.35, 0.9, 5.6],   // row of three terraced houses
+    [29, -69, -0.2, 0.95, 4.6],  // square tower
+    [50, -86, 0.8, 0.8, 5.0],    // small Huizhou house
+    [-52, -80, -0.6, 0.8, 6.2],  // granary hall
   ];
-  const padRadius = (name) => (name === 'courtyard' ? 7.5 : 4.2);
+  const BUILDING_SCALE = 0.88;
 
   function baseHeight(x, z) {
     // The garden plateau around the pond, falling away to the valley.
@@ -350,7 +421,7 @@
   }
 
   // Level the ground under each house.
-  const PADS = VILLAGE.map(([name, x, z]) => ({ x, z, r: padRadius(name), h: baseHeight(x, z) }));
+  const PADS = VILLAGE.map(([x, z, , , r]) => ({ x, z, r, h: baseHeight(x, z) }));
   function terrainHeight(x, z) {
     let h = baseHeight(x, z);
     for (const p of PADS) {
@@ -389,7 +460,8 @@
       c.setScalar(g).toArray(colors, i * 3);
     }
     geo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
-    const terrain = new THREE.Mesh(geo, new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 1 }));
+    const terrain = new THREE.Mesh(geo, triplanar(new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 1 }),
+      'ground', { scale: 3.2 }));
     terrain.receiveShadow = true;
     scene.add(terrain);
   }
@@ -397,7 +469,7 @@
   // Stone paths: the houses are joined in a network (each new house links to the
   // nearest one already joined), and the first one to the garden.
   function createPaths() {
-    const nodes = [{ x: 0, z: -18 }, ...VILLAGE.map(([, x, z]) => ({ x, z }))];
+    const nodes = [{ x: 0, z: -18 }, ...VILLAGE.map(([x, z]) => ({ x, z }))];
     const joined = [0], links = [];
     while (joined.length < nodes.length) {
       let best = null;
@@ -441,10 +513,10 @@
     geo.setAttribute('color', new THREE.Float32BufferAttribute(col, 3));
     geo.setIndex(idx);
     geo.computeVertexNormals();
-    const paths = new THREE.Mesh(geo, new THREE.MeshStandardMaterial({
+    const paths = new THREE.Mesh(geo, triplanar(new THREE.MeshStandardMaterial({
       vertexColors: true, roughness: 0.95, side: THREE.DoubleSide,
       polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2,
-    }));
+    }), 'gravel', { scale: 1.4 }));
     paths.receiveShadow = true;
     scene.add(paths);
     return links;
@@ -477,7 +549,7 @@
         return Math.hypot(x - a.x - dx * t, z - a.z - dz * t) < 3.5;
       });
     };
-    const count = 220, pines = new THREE.InstancedMesh(geo, new THREE.MeshStandardMaterial({ color: '#2a2a2a', roughness: 1, side: THREE.DoubleSide }), count);
+    const count = 220, pines = new THREE.InstancedMesh(geo, triplanar(new THREE.MeshStandardMaterial({ color: '#2a2a2a', roughness: 1, side: THREE.DoubleSide }), 'bark', { scale: 0.7 }), count);
     const m = new THREE.Matrix4(), q = new THREE.Quaternion(), sc = new THREE.Vector3(), p = new THREE.Vector3(), c = new THREE.Color();
     let n = 0;
     for (let tries = 0; n < count && tries < 6000; tries++) {
@@ -562,32 +634,84 @@
   // The village: houses on the terraces, a pagoda on the hill, glowing windows
   // -------------------------------------------------------------------------
   async function createVillage() {
-    const names = ['houseSmall', 'houseLong', 'houseTall', 'pagoda', 'courtyard'];
-    const models = Object.fromEntries(await Promise.all(names.map(async (n) => [n, await loadModel(n)])));
-    const templates = {};
-    for (const n of names) {
-      const root = prepare(models[n].scene, { shadows: false, shade: n === 'courtyard' ? 0.35 : 0.42 });
-      if (n !== 'courtyard') root.scale.setScalar(0.8);
-      root.traverse((o) => {
-        if (o.isMesh && o.material.name === 'window_glow') o.material.emissiveIntensity = 0.8;   // soft paper screens
+    const gltf = await loadModel('village');
+    const SURFACE = {
+      plaster: ['plaster', { scale: 2.4 }],
+      timber: ['wood', { scale: 1.3 }],
+      door: ['wood', { scale: 1.1 }],
+      stone: ['cliff', { scale: 1.8 }],
+      tile: ['rock', { scale: 3.0, strength: 0.6 }],
+      ridge: ['rock', { scale: 2.0, strength: 0.5 }],
+      thatch: ['bark', { scale: 1.0 }],
+    };
+    const lamps = [], smokes = [];
+    VILLAGE.forEach(([x, z, turn, size], i) => {
+      const b = gltf.scene.getObjectByName(`b${String(i).padStart(2, '0')}`);
+      if (!b) return;
+      prepare(b, { shadows: false, shade: 0.5 });
+      b.traverse((o) => {
+        if (!o.isMesh) return;
+        const name = o.material.name;
+        if (name === 'window_glow') o.material.emissiveIntensity = 0.7;     // soft paper screens
+        if (name === 'lantern') o.material.emissiveIntensity = 1.4;
+        if (SURFACE[name]) triplanar(o.material, SURFACE[name][0], { space: 'object', ...SURFACE[name][1] });
       });
-      templates[n] = n === 'courtyard' ? fit(root, { width: 11 }) : root;
-    }
-
-    for (const [n, x, z, turn, size] of VILLAGE) {
-      const b = templates[n].clone();
-      b.position.set(x, terrainHeight(x, z) - 0.15, z);   // on its levelled pad
+      b.position.set(x, terrainHeight(x, z) - 0.12, z);   // on its levelled pad
       b.rotation.y = turn;
-      b.scale.multiplyScalar(size);
+      b.scale.setScalar(BUILDING_SCALE * size);
       scene.add(b);
-    }
+      b.updateMatrixWorld(true);
+      b.traverse((o) => {
+        if (o.name.startsWith('lamp')) lamps.push(o.getWorldPosition(new THREE.Vector3()));
+        if (o.name.startsWith('smoke')) smokes.push(o.getWorldPosition(new THREE.Vector3()));
+      });
+    });
 
-    // Lamplight spills out of a few windows onto the paths.
-    for (const [x, z] of [[-22, -50], [24, -52], [-2, -48]]) {
-      const l = new THREE.PointLight('#ffffff', 40, 20, 2);
-      l.position.set(x, terrainHeight(x, z) + 3, z + 4);
+    // The few lanterns nearest the garden really light their surroundings.
+    lamps.sort((a, b) => a.distanceTo(CAM_HOME) - b.distanceTo(CAM_HOME));
+    for (const p of lamps.slice(0, 4)) {
+      const l = new THREE.PointLight('#ffffff', 14, 14, 2);
+      l.position.copy(p);
       scene.add(l);
     }
+    return createSmoke(smokes);
+  }
+
+  // Thin wood smoke drifting up from the chimneys and leaning with the wind.
+  function createSmoke(points) {
+    const tex = canvasTexture(128, (g, size) => {
+      const grad = g.createRadialGradient(size / 2, size / 2, 0, size / 2, size / 2, size / 2);
+      grad.addColorStop(0, 'rgba(255,255,255,0.55)');
+      grad.addColorStop(0.5, 'rgba(255,255,255,0.18)');
+      grad.addColorStop(1, 'rgba(255,255,255,0)');
+      g.fillStyle = grad;
+      g.fillRect(0, 0, size, size);
+    });
+    const puffs = [];
+    const PER = 9, LIFE = 14;
+    points.forEach((p, c) => {
+      for (let k = 0; k < PER; k++) {
+        const m = new THREE.SpriteMaterial({ map: tex, color: '#8c8c8c', transparent: true, depthWrite: false, opacity: 0 });
+        const sp = new THREE.Sprite(m);
+        scene.add(sp);
+        puffs.push({ sp, origin: p, phase: (k / PER) * LIFE + c * 1.7, seed: hash(c, k) });
+      }
+    });
+    return {
+      update(t) {
+        for (const f of puffs) {
+          const age = (t + f.phase) % LIFE, a = age / LIFE;
+          f.sp.position.set(
+            f.origin.x + a * a * 5 + Math.sin(t * 0.3 + f.seed * 9) * 0.3 * a,
+            f.origin.y + age * 0.45,
+            f.origin.z - a * 1.5,
+          );
+          f.sp.scale.setScalar(0.5 + a * 4.5);
+          f.sp.material.opacity = Math.sin(Math.PI * Math.min(1, a * 1.3)) * 0.3 * (1 - a);
+          f.sp.material.rotation = f.seed * 6 + a * 0.6;
+        }
+      },
+    };
   }
 
   // -------------------------------------------------------------------------
@@ -618,7 +742,7 @@
     const hole = new THREE.Path();
     hole.absarc(0, 0, R + 0.05, 0, Math.PI * 2, true);
     ringShape.holes.push(hole);
-    const ring = new THREE.Mesh(new THREE.ShapeGeometry(ringShape, 96), new THREE.MeshStandardMaterial({ color: '#3b3b3b', roughness: 1 }));
+    const ring = new THREE.Mesh(new THREE.ShapeGeometry(ringShape, 96), triplanar(new THREE.MeshStandardMaterial({ color: '#3b3b3b', roughness: 1 }), 'ground', { scale: 2.4 }));
     ring.rotation.x = -Math.PI / 2;
     ring.position.y = 0.03;
     ring.receiveShadow = true;
@@ -657,19 +781,9 @@
       g.setAttribute('color', new THREE.BufferAttribute(colors, 3));
       slabs.push(g);
     }
-    const granite = canvasTexture(256, (g, size) => {
-      const img = g.createImageData(size, size);
-      for (let k = 0; k < img.data.length; k += 4) {
-        const v = 120 + Math.random() * 90;
-        img.data[k] = img.data[k + 1] = img.data[k + 2] = v;
-        img.data[k + 3] = 255;
-      }
-      g.putImageData(img, 0, 0);
-    });
-    granite.wrapS = granite.wrapT = THREE.RepeatWrapping;
-    const rim = new THREE.Mesh(mergeGeometries(slabs), new THREE.MeshStandardMaterial({
-      vertexColors: true, roughness: 0.82, bumpMap: granite, bumpScale: 0.6,
-    }));
+    const rim = new THREE.Mesh(mergeGeometries(slabs), triplanar(new THREE.MeshStandardMaterial({
+      vertexColors: true, roughness: 0.82,
+    }), 'rock', { scale: 1.3 }));
     rim.castShadow = rim.receiveShadow = true;
     scene.add(rim);
 
@@ -882,21 +996,11 @@
       branches.push(taperedTube(new THREE.CatmullRomCurve3([new THREE.Vector3(0.2, 0.8, 0), new THREE.Vector3(end.x * 0.4, 0.2, end.z * 0.4), end]), 0.26, 0.05, 14, 7));
     }
 
-    // Dark, ink-black bark with a rough grain.
-    const grain = canvasTexture(256, (g, size) => {
-      g.fillStyle = '#808080'; g.fillRect(0, 0, size, size);
-      for (let i = 0; i < 900; i++) {
-        const v = 90 + Math.random() * 90;
-        g.fillStyle = `rgb(${v},${v},${v})`;
-        g.fillRect(Math.random() * size, Math.random() * size, 1 + Math.random() * 2, 6 + Math.random() * 30);
-      }
-    });
-    grain.wrapS = grain.wrapT = THREE.RepeatWrapping;
-    grain.repeat.set(3, 1);
+    // Dark cherry bark (a photo scan of real sakura bark).
     const tree = new THREE.Group();
-    const wood = new THREE.Mesh(mergeGeometries(branches), new THREE.MeshStandardMaterial({
-      color: '#262422', roughness: 0.95, bumpMap: grain, bumpScale: 2.5,
-    }));
+    const wood = new THREE.Mesh(mergeGeometries(branches), triplanar(new THREE.MeshStandardMaterial({
+      color: '#57524c', roughness: 0.95,
+    }), 'bark', { scale: 0.9, space: 'object' }));
     wood.castShadow = wood.receiveShadow = true;
     tree.add(wood);
 
@@ -968,7 +1072,7 @@
       g.fillRect(0, 0, size, size);
     });
     const moss = new THREE.Mesh(new THREE.CircleGeometry(2.6, 32), new THREE.MeshStandardMaterial({
-      color: '#0d0d0d', roughness: 1, transparent: true, alphaMap: soft(0.3, 1), depthWrite: false,
+      color: '#2a2a2a', roughness: 1, transparent: true, opacity: 0.55, alphaMap: soft(0.3, 1), depthWrite: false,
     }));
     moss.rotation.x = -Math.PI / 2;
     moss.position.set(tree.position.x, 0.045, tree.position.z);
@@ -983,7 +1087,7 @@
       sp.setX(k, sp.getX(k) * r); sp.setZ(k, sp.getZ(k) * r * 0.8);
     }
     stoneGeo.computeVertexNormals();
-    const stoneMat = new THREE.MeshStandardMaterial({ color: '#4a4a4a', roughness: 0.9 });
+    const stoneMat = triplanar(new THREE.MeshStandardMaterial({ color: '#4a4a4a', roughness: 0.9 }), 'rock', { scale: 0.8 });
     for (let z = -R - 1.1, i = 0; z > -18.5; z -= 1.05, i++) {
       const st = new THREE.Mesh(stoneGeo, stoneMat);
       const x = Math.sin(i * 1.7) * 0.35;
@@ -1003,7 +1107,7 @@
       bp.setXYZ(k, v.x, v.y * 0.65, v.z);
     }
     bushGeo.computeVertexNormals();
-    const bushes = new THREE.InstancedMesh(bushGeo, new THREE.MeshStandardMaterial({ color: '#ffffff', roughness: 0.95 }), 40);
+    const bushes = new THREE.InstancedMesh(bushGeo, triplanar(new THREE.MeshStandardMaterial({ color: '#ffffff', roughness: 0.95 }), 'ground', { scale: 0.5, macro: 0.2 }), 40);
     const m = new THREE.Matrix4(), q = new THREE.Quaternion(), sc = new THREE.Vector3(), p = new THREE.Vector3(), c = new THREE.Color();
     let n = 0;
     for (let tries = 0; n < 40 && tries < 3000; tries++) {
@@ -1069,7 +1173,7 @@
   // -------------------------------------------------------------------------
   async function createGarden() {
     const R = CONFIG.pondRadius;
-    const [boulders, fern, lily] = await Promise.all(['boulders', 'fern', 'lily'].map(loadModel));
+    const [rockSet, fern, lily] = await Promise.all(['rocks', 'fern', 'lily'].map(loadModel));
 
     const tree = createCherryTree();
     tree.scale.setScalar(1.0);
@@ -1078,17 +1182,21 @@
     scene.add(tree);
 
     // Rocks in odd-numbered groups, half sunk into the ground, like a real garden.
-    const rocks = fit(prepare(boulders.scene, { shade: 0.5 }), { width: 3.4 });
+    // Real scanned rocks, each one different, half sunk into the ground.
+    prepare(rockSet.scene, { shade: 0.6 });
+    const rockParts = [];
+    rockSet.scene.traverse((o) => { if (o.isMesh) rockParts.push(o); });
     let k = 0;
     for (const [a, n] of [[0.2, 3], [1.05, 1], [2.25, 3], [3.75, 5], [5.25, 3]]) {
       for (let i = 0; i < n; i++, k++) {
-        const r = rocks.clone();
+        const src = rockParts[(k * 5 + 2) % rockParts.length].clone();
+        src.position.set(0, 0, 0);
+        const big = i === Math.floor(n / 2) ? 1.25 : 0.55 + (k % 3) * 0.18;
+        const r = fit(src, { width: 1.5 * big });
         const ang = a + (i - (n - 1) / 2) * 0.2 + Math.sin(k * 7.3) * 0.05;
         const dist = R + 1.3 + Math.sin(k * 3.1) * 0.5 + (i % 2) * 0.6;
-        const big = i === Math.floor(n / 2) ? 1.25 : 0.55 + (k % 3) * 0.15;
-        r.position.set(Math.cos(ang) * dist, -0.3 * big, Math.sin(ang) * dist);
-        r.rotation.y = k * 2.4;
-        r.scale.set(big, big * (0.8 + (k % 2) * 0.4), big);
+        r.position.set(Math.cos(ang) * dist, -0.25 * big, Math.sin(ang) * dist);
+        r.rotation.set((hash(k, 1) - 0.5) * 0.4, k * 2.4, (hash(k, 2) - 0.5) * 0.4);
         scene.add(r);
       }
     }
@@ -1350,12 +1458,13 @@
   // -------------------------------------------------------------------------
   // Build everything
   // -------------------------------------------------------------------------
+  await loadSurfaces(renderer);
   createTerrain();
   createPines(createPaths());
   createRidges();
   const mist = createMist();
   const pond = createPond();
-  const [, , water, garden, fish, , birds] = await Promise.all([
+  const [, , water, garden, fish, smoke, birds] = await Promise.all([
     setupSky(), createMoon(), createWater(), createGarden(), createKoi(), createVillage(), createBirds(),
   ]);
   const stars = createStars();
@@ -1439,6 +1548,7 @@
       CAM_HOME.z + Math.cos(t * 0.05) * 0.4,
     );
     camera.lookAt(LOOK_AT.x + smoothMouse.x * 0.6, LOOK_AT.y, LOOK_AT.z);
+    if (DEBUG_CAM) { camera.position.set(...DEBUG_CAM.slice(0, 3)); camera.lookAt(...DEBUG_CAM.slice(3, 6)); }
 
     gust = Math.max(0, gust - dt * 0.7);
     wind.set(0.18 + Math.sin(t * 0.27) * 0.12 + gust * 1.6, 0, Math.sin(t * 0.19) * 0.1);
@@ -1447,6 +1557,7 @@
     garden.tree.rotation.z = Math.sin(t * 0.5) * 0.006 + gust * 0.01;
     garden.lilies.forEach((l, i) => { l.position.y = -0.12 + Math.sin(t * 0.8 + i) * 0.01; });
     for (const b of mist) b.mesh.material.map.offset.x += dt * b.speed;
+    smoke.update(t);
     stars.rotation.y += dt * 0.002;
 
     updateKoi(fish, pond.pivot, dt, t, water);

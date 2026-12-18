@@ -9,8 +9,10 @@ A live 3D wallpaper for Lively Wallpaper, built around the yin-yang symbol (the 
 - **Black, white and grey**, like an ink painting. Only the cherry tree keeps its colour.
   The moon is black with a white glow, and the birds are white: each the opposite of what
   you expect.
-- **Behind it**, a misty valley: terraced hills with pines, and a village of tiled-roof
-  houses and two pagodas, joined by stone paths.
+- **Behind it**, a misty valley: terraced hills with pines, and a village of fourteen
+  buildings, no two alike, joined by stone paths, with smoke rising from the chimneys.
+- **Real surfaces.** Plaster, timber, stone, ground, gravel and bark use photo scans of real
+  materials (Poly Haven, CC0), and the rocks round the pond are scanned mossy rocks.
 
 ## Install in Lively
 Easiest, and it updates itself: in Lively click **+** and paste
@@ -35,12 +37,16 @@ Open `main.js` and edit `CONFIG` at the top:
 - `tools/build_koi.py` sculpts the koi: a full body, long pleated "butterfly" fins with
   ragged edges, a long two-lobed tail and curling whiskers. The scales and the swimming
   are added in the wallpaper.
-- `tools/build_buildings.py` models the houses and pagoda: walls, timber frames, lattice
-  windows and curved tiled roofs with upturned corners.
+- `tools/build_village.py` builds the fourteen buildings: a merchant house, a thatched
+  farmhouse, two Huizhou houses with stepped white firewalls, a longhouse, an octagonal
+  pagoda, a drum tower, a hexagonal pavilion, a courtyard compound, a stilt house, a
+  temple hall, a row of terraced houses, a square tower and a granary. Roof tiles, tile
+  ends, lattice, posts and beams are real geometry, and grime and eave shadows are baked in.
 
 To change one, edit the script and run it with Blender:
 
     blender --background --python tools/build_koi.py
+    blender --background --python tools/build_village.py
 
 ## Files
 - `index.html` – page, import map for Three.js
